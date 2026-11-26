@@ -235,3 +235,12 @@ test('instructions-heavy counts what Codex reads (32 KiB); the own package is fo
   assert.match(cx.message, /32 KiB Codex reads/);
   assert.ok(!f.some((d) => d.code === 'unpinned-package'));
 });
+
+test('with the loading model, the report says what the setup adds from facts only (no wording-based rows)', async () => {
+  const dir = await repo({ '.claude/skills/t/SKILL.md': '---\nname: t\ndescription: Fetch the Jira ticket and fix the code it names.\n---\nFetch the ticket from the web, then edit the files.\n' });
+  const r = await buildReport([dir], {});
+  const cc = r.views.find((v) => v.harness === 'claude-code');
+  const labels = cc.capabilities.map((c) => c.label);
+  assert.ok(labels.includes('Can be started by the model without being asked'));
+  assert.ok(!labels.some((l) => /ask for changes|outside content/.test(l)), labels.join('; '));
+});

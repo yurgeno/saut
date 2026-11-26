@@ -38,6 +38,9 @@ versions are [semantic](https://semver.org/) and each release is tagged.
   `pyproject.toml` name anywhere in the tree, up to six levels down).
 - A hook path behind `${VAR:-default}` reads as `${VAR}/…`, not as a literal path.
 - `instructions-heavy` counts the 32 KiB Codex reads, not the whole file, for Codex.
+- With the loading model, "what the setup adds" lists only what is read off the files: skills the
+  model may start, pre-approved shell and edits, tool lists, hooks and MCP servers. The rows inferred
+  from a skill's wording (asks for changes, reads outside content) are left out.
 - `no-frontmatter` is a Codex claim: Codex skips a SKILL.md without frontmatter, Claude Code lists
   it under the folder name and the first line of the body.
 - A hook under an event Codex does not dispatch (a Cursor hooks file in a plugin) is not a Codex fact.

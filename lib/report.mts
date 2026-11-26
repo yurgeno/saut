@@ -105,15 +105,20 @@ const toolListOf = (list: { base: string }[] | null) => list === null
 // without a tool list runs with the session's permissions like the session itself, so it adds
 // nothing; what adds risk is a skill the model starts on its own that asks for changes, outside
 // content coming in, tools approved in advance, and what holds a subagent to its list.
-function capabilitiesFor(h: { toolAllowlist: string; agentAllowlist: string }, loaded: ReportArtifact[], w: ReportWorkspace): Capability[] {
+// facts: the loading model applies (v2), so only what is read off the files is shown; what the older rules infer
+// from a skill's wording (asks for changes, reads outside content) is an observation and stays out (owner, 2026-11-24)
+function capabilitiesFor(h: { toolAllowlist: string; agentAllowlist: string }, loaded: ReportArtifact[], w: ReportWorkspace, facts = false): Capability[] {
   const skills = loaded.filter((a) => a.kind === 'skill'), agents = loaded.filter((a) => a.kind === 'agent');
   const of = (n: number, all: number, noun: string) => `${n} of ${all} ${all === 1 ? noun : noun + 's'}`;
   const out: Capability[] = [];
-  if (skills.length) {
+  if (skills.length && facts) {
+    const auto = skills.filter((a) => a.startsOnItsOwn).length;
+    out.push({ label: 'Can be started by the model without being asked', value: of(auto, skills.length, 'skill'), tone: 'ok' });
+  } else if (skills.length) {
     const auto = skills.filter((a) => a.startsOnItsOwn && a.asksForChanges).length;
     out.push({ label: 'Start without being asked and ask for changes', value: of(auto, skills.length, 'skill'), tone: auto ? 'risk' : 'ok' });
   }
-  if (loaded.length) {
+  if (loaded.length && !facts) {
     const outside = loaded.filter((a) => a.readsOutside).length;
     out.push({ label: 'Read outside content such as tickets or web pages', value: `${outside} of ${loaded.length}`, tone: outside ? 'caution' : 'ok' });
   }
@@ -229,7 +234,7 @@ export async function buildReport(targets: string[], opts: Opts): Promise<Report
     return {
       harness: h.id, title: h.title, skillAllowlist: h.toolAllowlist, agentAllowlist: h.agentAllowlist, evaluated,
       counts: { high: k('high'), medium: k('medium'), low: k('low'), info: k('info'), signals: fs.filter((f) => f.signal && f.live && f.loaded).length, notes: fs.filter((f) => f.note && f.live && f.loaded).length, notLive: fs.filter((f) => !f.live && f.loaded).length, notLoaded: [...artifacts.flatMap((a) => a.findings), ...workspace.units.flatMap((u) => u.findings)].filter((f) => applies(f) && !f.loaded && !f.signal && !f.note).length },
-      capabilities: capabilitiesFor(h, loaded, ws),
+      capabilities: capabilitiesFor(h, loaded, ws, !!inventory),
       artifacts: loaded.length, notLoaded: notLoaded.map((a) => a.label),
       alwaysOnTokens: loaded.reduce((n, a) => n + (a.cost?.alwaysOnTokens ?? 0), 0) + ws.instructions.reduce((n, i) => n + (i.tokens ?? 0), 0),
       invokeTokens: loaded.reduce((n, a) => n + (a.cost?.invokeTokens ?? 0), 0),
