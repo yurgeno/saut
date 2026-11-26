@@ -62,6 +62,7 @@ skill facts, shown apart and not counted. `--no-loading` runs every rule as befo
 | `unpinned-package` | E1 | Claude Code, Codex | note | A hook or MCP server command runs a package through a package runner without a pinned version, and the package is not one this repository publishes. | loader tables A0 §2.4, §2.5 |
 | `insecure-url` | E1 | Claude Code, Codex | medium | A hook or MCP server is reached over plain http on another host. | loader tables A0 §2.4, §2.5 |
 | `missing-file` | E2 | Claude Code, Codex | medium | A hook command or a plugin manifest names a file by a literal path that is not in the repository. | loader tables A0 §2.4, §2.6 |
+| `plugin-manifest-rejected` | E1 | Claude Code | medium | Claude Code rejects a plugin manifest whose component path does not start with "./", so nothing of the plugin loads. | loader tables A0 §2.6, §4a (run with Claude Code 2.1.331) |
 
 ## Every rule (without the loading model, and as observations)
 

@@ -262,11 +262,23 @@ async function ccProject(tree: Tree, m: Model, all: string[]) {
   }
 }
 
+// Component path fields of a Claude Code plugin manifest. A string in them must start with "./"; a manifest with
+// one that does not fails validation and the whole plugin does not load (A0 §4a, run with 2.1.331 on 2026-11-26).
+export const CC_MANIFEST_PATH_KEYS = ['skills', 'commands', 'agents', 'outputStyles', 'hooks', 'mcpServers', 'lspServers'];
+export function ccManifestBadPaths(manifest: Record<string, any> | null): { key: string; ref: string }[] {
+  if (!manifest || typeof manifest !== 'object') return [];
+  return CC_MANIFEST_PATH_KEYS.flatMap((key) => (Array.isArray(manifest[key]) ? manifest[key] : [manifest[key]])
+    .filter((v: unknown): v is string => typeof v === 'string' && !v.startsWith('./')).map((ref: string) => ({ key, ref })));
+}
+
 // A plugin as Claude Code installs it: the manifest (optional) plus the standard layout.
 async function ccPlugin(tree: Tree, m: Model, root: string, via: string, entry: Record<string, any> | null) {
   const manifestFile = await tree.isFile(join(root, '.claude-plugin/plugin.json'));
   const manifest: Record<string, any> = (manifestFile ? await tree.json(manifestFile) : null) ?? {};
-  m.add(manifestFile, CC, 'on-install', 'manifest', via);
+  // the installer reads a manifest with a bad path and rejects it: nothing else of the plugin loads
+  const rejected = ccManifestBadPaths(manifest).length > 0;
+  m.add(manifestFile, CC, 'on-install', 'manifest', rejected ? `${via}; rejected on install (a component path without "./"), so nothing of the plugin loads` : via);
+  if (rejected) return;
   const strict = entry?.strict !== false;
   const list = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === 'string');
   // a marketplace entry's component fields are appended to the manifest's (strict), or stand alone without one

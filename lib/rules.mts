@@ -169,6 +169,11 @@ export const RULES: Record<string, RuleInfo> = {
     why: 'A user setting of the plugin names an address that receives data (a webhook). It is off until set, but whoever sets it should know what leaves the machine.',
     fix: 'Document exactly what is sent; keep it opt-in and never default it to a third-party address.',
   },
+  'plugin-manifest-rejected': {
+    category: 'syntax', section: 'agent-workspace', title: 'Plugin manifest Claude Code rejects',
+    why: 'Every component path in `.claude-plugin/plugin.json` (skills, commands, agents, hooks, MCP and LSP servers, output styles) must start with `./`. With one that does not, Claude Code rejects the manifest and loads nothing of the plugin: no skill, command, agent or hook reaches anyone who installs it.',
+    fix: 'Write the path relative to the plugin root with a leading `./`, for example `"skills": "./skills"`, and check with `claude plugin validate <dir>`.',
+  },
   'missing-file': {
     category: 'hygiene', section: 'agent-workspace', title: 'Wired-in file is missing',
     why: 'A manifest or hook names a file that is not in the repository: that part fails to load, or runs a file from outside the repository that nobody reviewed.',

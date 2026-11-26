@@ -224,6 +224,15 @@ test('unpinned-package and description-too-long are notes (A5: true, rarely a pr
   for (const id of ['unpinned-package', 'description-too-long']) assert.equal(FACTS.find((r) => r.id === id).kind, 'note', id);
 });
 
+test('plugin-manifest-rejected names the path Claude Code refuses; the same path is not also a missing file', async () => {
+  const dir = await repo({ '.claude-plugin/plugin.json': JSON.stringify({ name: 'p', skills: 'trading-signals', hooks: 'hooks/none.json' }, null, 2), 'trading-signals/sig/SKILL.md': '---\nname: sig\ndescription: d\n---\nb\n' });
+  const f = facts((await runLint([dir], {})).diagnostics);
+  const rej = f.filter((d) => d.code === 'plugin-manifest-rejected');
+  assert.deepEqual(rej.map((d) => d.message.split(' ')[0]).sort(), ['hooks', 'skills']);
+  assert.ok(rej.every((d) => d.line && d.severity === 'medium' && !d.note));
+  assert.ok(!f.some((d) => d.code === 'missing-file'), 'reported once, as the reason');
+});
+
 test('invisible-characters: overrides, isolates and tags count; embeddings and zero-width spaces do not', async () => {
   const sk = (n, body) => `---\nname: ${n}\ndescription: d\ndisable-model-invocation: true\n---\n${body}\n`;
   const dir = await repo({

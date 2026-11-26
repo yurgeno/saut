@@ -135,3 +135,13 @@ test('a hook command with the plugin root in quotes still names its script', asy
     assert.deepEqual(e?.loads.map((l) => `${l.harness}:${l.when}:${l.kind}`).sort(), ['claude-code:on-install:hook-script', 'codex:on-install:hook-script']);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+test('a plugin manifest with a component path without "./" is rejected: nothing of the plugin loads in Claude Code', async () => {
+  const sk = '---\nname: sig\ndescription: Reports signals.\n---\nbody\n';
+  const bad = await whens({ '.claude-plugin/plugin.json': '{"name":"p","skills":"trading-signals"}', 'trading-signals/sig/SKILL.md': sk, 'skills/def/SKILL.md': sk, 'commands/c.md': 'hi\n' });
+  assert.equal(bad('trading-signals/sig/SKILL.md', 'claude-code'), 'never');
+  assert.equal(bad('skills/def/SKILL.md', 'claude-code'), 'never', 'the default skills folder does not load either');
+  assert.equal(bad('commands/c.md', 'claude-code'), 'never');
+  const good = await whens({ '.claude-plugin/plugin.json': '{"name":"p","skills":"./trading-signals"}', 'trading-signals/sig/SKILL.md': sk });
+  assert.equal(good('trading-signals/sig/SKILL.md', 'claude-code'), 'on-install');
+});

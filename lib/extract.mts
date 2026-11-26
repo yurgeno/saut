@@ -12,7 +12,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { estimateTokens } from './cost.mts';
 import { parseFrontmatter } from './frontmatter.mts';
-import { collapseDefaults, type LoadModel } from './loading.mts';
+import { ccManifestBadPaths, collapseDefaults, type LoadModel } from './loading.mts';
 import { agentFromText, skillFromText } from './skill.mts';
 import { parseToml, TomlError } from './toml.mts';
 import { readText } from './util.mts';
@@ -46,7 +46,7 @@ export interface XSettings extends XBase { defaultMode: XValue | null; allow: XV
 export interface XCodexConfig extends XBase { sandboxMode: XValue | null; approvalPolicy: XValue | null }
 export interface XHook extends XBase { event: string; matcher: string | null; command: string | null; url: string | null; line: number | null; scripts: { ref: string; resolved: string | null }[] }
 export interface XMcp extends XBase { name: string; transport: string; command: string | null; url: string | null; line: number | null }
-export interface XManifestRef extends XBase { key: string; ref: string; line: number | null; resolved: string | null }
+export interface XManifestRef extends XBase { key: string; ref: string; line: number | null; resolved: string | null; /** Claude Code rejects the manifest: the path does not start with "./" */ rejected?: boolean }
 export interface XParseError extends XBase { format: string; message: string; line: number | null }
 export interface XModel {
   root: string; evaluated: string[];
@@ -274,6 +274,10 @@ export async function extract(inp: ExtractInput): Promise<XModel> {
       const cfg = await json(rel, text);
       if (!cfg) continue;
       const root = path.posix.dirname(path.posix.dirname(rel)).replace(/^\.$/, '');
+      // a manifest Claude Code rejects: its paths are reported once, as the reason, not also as missing files
+      const bad = rel.endsWith('.claude-plugin/plugin.json') ? ccManifestBadPaths(cfg) : [];
+      for (const b of bad) x.manifestRefs.push({ ...base(rel), key: b.key, ref: b.ref, line: lineOfValue(text, b.ref), resolved: null, rejected: true });
+      if (bad.length) continue;
       for (const key of ['hooks', 'mcpServers']) for (const ref of (Array.isArray(cfg[key]) ? cfg[key] : [cfg[key]]).filter((r: unknown): r is string => typeof r === 'string')) {
         const p = join(root, ref.replace(/^\$\{?CLAUDE_PLUGIN_ROOT\}?\//, ''));
         x.manifestRefs.push({ ...base(rel), key, ref, line: lineOfValue(text, ref), resolved: inside(p) && await exists(p) ? p : null });

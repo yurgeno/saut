@@ -48,6 +48,9 @@ versions are [semantic](https://semver.org/) and each release is tagged.
 
 ### Changed
 
+- A plugin manifest with a component path that does not start with `./` is rejected by Claude Code, and
+  nothing of the plugin loads (checked with Claude Code 2.1.331). The inventory now shows the plugin's files
+  as not loaded for Claude Code, and the new fact `plugin-manifest-rejected` names the path.
 - `unpinned-package` and `description-too-long` are notes: listed, never counted. On the release
   measurement (130 repositories SAUT had not seen) their claims held, but they pointed at a real
   problem in 2 of 11 cases.

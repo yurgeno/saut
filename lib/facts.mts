@@ -159,8 +159,10 @@ export const FACTS: FactRule[] = [
   { id: 'missing-file', claim: 'A hook command or a plugin manifest names a file by a literal path that is not in the repository.', evidence: 'E2', harnesses: [CC, CX], inputs: ['hooks', 'manifestRefs'], severity: 'medium', status: 'candidate', source: `${A0} §2.4, §2.6`,
     run: (m) => [
       ...m.hooks!.flatMap((h) => h.scripts.filter((s) => s.resolved === null).map((s) => ({ file: h.file, line: h.line, loads: h.loads, message: `hook ${h.event} runs ${s.ref}, which is not in the repository` }))),
-      ...m.manifestRefs!.filter((r) => r.resolved === null).map((r) => ({ file: r.file, line: r.line, loads: r.loads, message: `the manifest's ${r.key} names ${r.ref}, which is not in the repository` })),
+      ...m.manifestRefs!.filter((r) => r.resolved === null && !r.rejected).map((r) => ({ file: r.file, line: r.line, loads: r.loads, message: `the manifest's ${r.key} names ${r.ref}, which is not in the repository` })),
     ] },
+  { id: 'plugin-manifest-rejected', claim: 'Claude Code rejects a plugin manifest whose component path does not start with "./", so nothing of the plugin loads.', evidence: 'E1', harnesses: [CC], inputs: ['manifestRefs'], severity: 'medium', status: 'candidate', source: `${A0} §2.6, §4a (run with 2.1.331)`,
+    run: (m) => m.manifestRefs!.filter((r) => r.rejected).map((r) => ({ file: r.file, line: r.line, loads: r.loads, message: `${r.key} is "${r.ref}", not a path starting with "./": Claude Code rejects the manifest and does not load the plugin` })) },
 ];
 export const FACT_IDS = new Set(FACTS.map((r) => r.id));
 
