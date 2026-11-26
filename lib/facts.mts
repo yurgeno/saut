@@ -34,6 +34,10 @@ export interface FactRule {
 
 const CC = 'claude-code', CX = 'codex';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+// Frontmatter keys Claude Code or Codex read (A0 §2.3, §3.3): a repeated key outside this set is text, not a setting
+const HARNESS_KEYS = new Set(['name', 'description', 'when_to_use', 'allowed-tools', 'disallowed-tools', 'disable-model-invocation', 'user-invocable', 'context', 'agent', 'paths', 'model', 'shell', 'hooks', 'argument-hint', 'effort', 'tools', 'disallowedTools', 'mcpServers', 'permissionMode', 'initialPrompt', 'maxTurns', 'skills', 'memory', 'background', 'isolation', 'color', 'metadata', 'license', 'compatibility', 'version']);
+// A subagent Claude Code reads from a project folder; a plugin's agents take their name from the file (run with 2.1.331)
+const PROJECT_AGENT = /(?:^|\/)\.claude\/agents\//;
 const CC_CAPS = JSON.parse(readFileSync(path.join(HERE, 'harnesses', 'claude-code.json'), 'utf8')) as { builtinTools: string[]; legacyTools: string[] };
 const A0 = 'loader tables A0';
 const SPEC = 'https://agentskills.io/specification';
@@ -83,16 +87,16 @@ export const FACTS: FactRule[] = [
   { id: 'body-over-spec', kind: 'note', claim: 'The SKILL.md body is longer than the 500 lines the specification recommends.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills'], severity: 'low', status: 'candidate', source: SPEC,
     run: (m) => m.skills!.filter((s) => s.bodyLines > 500).map((s) => ({ file: s.file, line: null, loads: s.loads, message: `the body is ${s.bodyLines} lines; the specification recommends at most 500` })) },
   { id: 'no-frontmatter', claim: 'Codex does not load a SKILL.md that does not start with a frontmatter block. (Claude Code lists it under the folder name and the first line of the body.)', evidence: 'E1', harnesses: [CX], inputs: ['skills'], severity: 'medium', status: 'candidate', source: 'codex-cli 0.172.0 skill loader ("missing YAML frontmatter delimited by ---"); https://code.claude.com/docs/en/skills (frontmatter reference)',
-    run: (m) => m.skills!.filter((s) => !s.frontmatter.present).map((s) => ({ file: s.file, line: 1, loads: s.loads, message: 'SKILL.md does not start with a frontmatter block, so Codex skips the skill' })) },
+    run: (m) => m.skills!.filter((s) => !s.frontmatter.present && s.loads.some((l) => l.harness === CX)).map((s) => ({ file: s.file, line: 1, loads: s.loads, message: 'SKILL.md does not start with a frontmatter block, so Codex skips the skill' })) },
   { id: 'frontmatter-syntax', claim: 'The frontmatter block is never closed with `---`, so no key in it is read as frontmatter.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents', 'commands'], severity: 'medium', status: 'candidate', source: SPEC,
     run: (m) => [...m.skills!, ...m.agents!, ...m.commands!].flatMap((s) => s.frontmatter.errors.slice(0, 1).map((e) => ({ file: s.file, line: e.line, loads: s.loads, message: e.message }))) },
-  { id: 'duplicate-key', kind: 'note', claim: 'A frontmatter key appears twice; YAML keeps one of the values.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents', 'commands'], severity: 'low', status: 'candidate', source: 'YAML 1.2',
-    run: (m) => [...m.skills!, ...m.agents!, ...m.commands!].flatMap((s) => s.frontmatter.duplicates.map((d) => ({ file: s.file, line: d.line, loads: s.loads, message: `key "${d.key}" appears more than once` }))) },
+  { id: 'duplicate-key', kind: 'note', claim: 'A frontmatter key the harness reads appears twice; YAML keeps one of the values.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents', 'commands'], severity: 'low', status: 'candidate', source: 'YAML 1.2',
+    run: (m) => [...m.skills!, ...m.agents!, ...m.commands!].flatMap((s) => s.frontmatter.duplicates.filter((d) => HARNESS_KEYS.has(d.key)).map((d) => ({ file: s.file, line: d.line, loads: s.loads, message: `key "${d.key}" appears more than once` }))) },
   // skills: what a harness does without a description is not in the loader tables yet (a probe is open)
   { id: 'missing-description', claim: 'Claude Code requires `description` in a subagent file.', evidence: 'E1', harnesses: [CC], inputs: ['agents'], severity: 'medium', status: 'candidate', source: `${A0} §2.3`,
     run: (m) => m.agents!.filter((a) => a.frontmatter.present && !a.description).map((a) => ({ file: a.file, line: 1, loads: a.loads, message: 'subagent frontmatter has no `description`' })) },
-  { id: 'missing-name', claim: 'Claude Code requires `name` in a subagent file.', evidence: 'E1', harnesses: [CC], inputs: ['agents'], severity: 'medium', status: 'candidate', source: `${A0} §2.3`,
-    run: (m) => m.agents!.filter((a) => a.frontmatter.present && !a.name).map((a) => ({ file: a.file, line: 1, loads: a.loads, message: 'subagent frontmatter has no `name`' })) },
+  { id: 'missing-name', claim: 'Claude Code requires `name` in a project subagent file (`.claude/agents`); a plugin\'s subagent takes its file name.', evidence: 'E1', harnesses: [CC], inputs: ['agents'], severity: 'medium', status: 'candidate', source: `${A0} §2.3`,
+    run: (m) => m.agents!.filter((a) => a.frontmatter.present && !a.name && PROJECT_AGENT.test(a.file)).map((a) => ({ file: a.file, line: 1, loads: a.loads, message: 'subagent frontmatter has no `name`' })) },
   { id: 'unreachable', kind: 'note', claim: '`user-invocable: false` with `disable-model-invocation: true` leaves nobody who can start the skill.', evidence: 'E1', harnesses: [CC], inputs: ['skills'], severity: 'medium', status: 'candidate', source: `${A0} §2.3`,
     run: (m) => m.skills!.filter((s) => !s.userInvocable && s.disableModelInvocation).map((s) => ({ file: s.file, line: null, loads: s.loads, message: '`user-invocable: false` and `disable-model-invocation: true`: nobody can start this skill' })) },
   { id: 'tool-typo', claim: 'A capitalised tool name in the list is one or two letters away from a Claude Code tool and is not one itself.', evidence: 'E1', harnesses: [CC], inputs: ['skills', 'agents'], severity: 'low', status: 'candidate', source: 'lib/harnesses/claude-code.json builtinTools',

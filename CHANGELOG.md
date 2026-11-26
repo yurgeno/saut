@@ -48,6 +48,10 @@ versions are [semantic](https://semver.org/) and each release is tagged.
 
 ### Changed
 
+- After a second measurement on 120 new repositories: `missing-name` applies to project subagents only
+  (a plugin's subagent without `name` loads under its file name), `duplicate-key` reports only keys the
+  harness reads, and `no-frontmatter` only where Codex would load the skill. All three checked against
+  Claude Code 2.1.331 or the loader tables.
 - A plugin manifest with a component path that does not start with `./` is rejected by Claude Code, and
   nothing of the plugin loads (checked with Claude Code 2.1.331). The inventory now shows the plugin's files
   as not loaded for Claude Code, and the new fact `plugin-manifest-rejected` names the path.

@@ -233,6 +233,24 @@ test('plugin-manifest-rejected names the path Claude Code refuses; the same path
   assert.ok(!f.some((d) => d.code === 'missing-file'), 'reported once, as the reason');
 });
 
+test('A5b: a plugin agent without name is not missing-name; example text in a description is not a duplicate key; no-frontmatter needs a Codex load', async () => {
+  const ex = '---\nname: a\ndescription: Use this agent.\n\n<example>\nContext: one\nassistant: hi\n</example>\n<example>\nContext: two\nassistant: yo\n</example>\ntools: Read\n---\nbody\n';
+  const dir = await repo({
+    '.claude-plugin/plugin.json': '{"name":"p"}',
+    'agents/noname.md': '---\ndescription: d\n---\nb\n',
+    'agents/examples.md': ex,
+    '.claude/agents/proj.md': '---\ndescription: d\ntools: Read\n---\nb\n',
+    '.claude/agents/twice.md': '---\nname: t\ndescription: d\ndescription: e\ntools: Read\n---\nb\n',
+    '.pi/skills/x/SKILL.md': '# no frontmatter\n',
+    '.agents/skills/y/SKILL.md': '# no frontmatter\n',
+  });
+  const f = facts((await runLint([dir], {})).diagnostics);
+  assert.deepEqual(f.filter((d) => d.code === 'missing-name').map((d) => d.path.split('/').slice(-3).join('/')), ['.claude/agents/proj.md']);
+  const dup = f.filter((d) => d.code === 'duplicate-key');
+  assert.ok(dup.length && dup.every((d) => /"description"/.test(d.message)), 'only a key the harness reads');
+  assert.deepEqual(f.filter((d) => d.code === 'no-frontmatter').map((d) => d.path.split('/').at(-2)), ['y']);
+});
+
 test('invisible-characters: overrides, isolates and tags count; embeddings and zero-width spaces do not', async () => {
   const sk = (n, body) => `---\nname: ${n}\ndescription: d\ndisable-model-invocation: true\n---\n${body}\n`;
   const dir = await repo({
