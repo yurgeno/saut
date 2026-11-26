@@ -24,7 +24,9 @@ downloaded and run, a file that is not there, text the harness drops. A fact mar
 table is true but often intended or harmless (a length over a soft limit, an instruction file that
 costs tokens in every session, a skill only another skill starts). Notes are listed, never counted,
 and never fail the run. On 60 repositories the rules had not been tuned on, notes of this kind were
-a real problem in under half the cases.
+a real problem in under half the cases. `unpinned-package` and `description-too-long` became notes after the release
+measurement: on new repositories their claims held, but they pointed at a real problem in 2 of 11 cases
+(an official MCP server installed `@latest` as its vendor documents, a description a few characters over).
 
 Everything else in this document is an **observation**: inferred from wording or code, or a claim
 that something does not exist that SAUT cannot know (an MCP server or tool name, a model id).
@@ -35,7 +37,7 @@ skill facts, shown apart and not counted. `--no-loading` runs every rule as befo
 | Rule | Evidence | Harnesses | Severity | Claim | Source |
 |---|---|---|---|---|---|
 | `description-over-spec` | E1 | Claude Code, Codex | note | The skill description is longer than the 1,024 characters the Agent Skills specification allows. | https://agentskills.io/specification |
-| `description-too-long` | E1 | Claude Code | low | Claude Code cuts the skill listing (description and when_to_use) at 1,536 characters, so the rest never reaches the model. | loader tables A0 §2.3 (skillListingMaxDescChars) |
+| `description-too-long` | E1 | Claude Code | note | Claude Code cuts the skill listing (description and when_to_use) at 1,536 characters, so the rest never reaches the model. | loader tables A0 §2.3 (skillListingMaxDescChars) |
 | `body-over-spec` | E1 | Claude Code, Codex | note | The SKILL.md body is longer than the 500 lines the specification recommends. | https://agentskills.io/specification |
 | `no-frontmatter` | E1 | Codex | medium | Codex does not load a SKILL.md that does not start with a frontmatter block. (Claude Code lists it under the folder name and the first line of the body.) | codex-cli 0.172.0 skill loader ("missing YAML frontmatter delimited by ---"); https://code.claude.com/docs/en/skills (frontmatter reference) |
 | `frontmatter-syntax` | E1 | Claude Code, Codex | medium | The frontmatter block is never closed with `---`, so no key in it is read as frontmatter. | https://agentskills.io/specification |
@@ -57,7 +59,7 @@ skill facts, shown apart and not counted. `--no-loading` runs every rule as befo
 | `permissions-bypass` | E1 | Claude Code, Codex | medium | The project configuration turns the sandbox or the approvals off (Codex), or applies edits without asking (Claude Code `acceptEdits`). Claude Code ignores `bypassPermissions` and `auto` from project files. | loader tables A0 §2.2, §3.3 |
 | `config-syntax` | E1 | Claude Code, Codex | medium | A configuration file the harness loads does not parse. | JSON / TOML |
 | `remote-code` | E1 | Claude Code, Codex | medium | A hook or MCP server command downloads code and runs it. | loader tables A0 §2.4, §2.5 |
-| `unpinned-package` | E1 | Claude Code, Codex | low | A hook or MCP server command runs a package through a package runner without a pinned version, and the package is not one this repository publishes. | loader tables A0 §2.4, §2.5 |
+| `unpinned-package` | E1 | Claude Code, Codex | note | A hook or MCP server command runs a package through a package runner without a pinned version, and the package is not one this repository publishes. | loader tables A0 §2.4, §2.5 |
 | `insecure-url` | E1 | Claude Code, Codex | medium | A hook or MCP server is reached over plain http on another host. | loader tables A0 §2.4, §2.5 |
 | `missing-file` | E2 | Claude Code, Codex | medium | A hook command or a plugin manifest names a file by a literal path that is not in the repository. | loader tables A0 §2.4, §2.6 |
 

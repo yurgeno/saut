@@ -53,7 +53,8 @@ test('facts follow the loader tables: Codex settings in a trusted project, Claud
     assert.match(pick(diagnostics, 'permissions-bypass')[0].message, /trusted project/);
     assert.equal(pick(diagnostics, 'permissions-broad-allow').length, 1, 'Bash(npm test) is scoped; bare Bash is not');
     assert.equal(pick(diagnostics, 'mcp-auto-approve').length, 1);
-    assert.equal(pick(diagnostics, 'unpinned-package')[0].severity, 'low');
+    assert.equal(pick(diagnostics, 'unpinned-package')[0].severity, 'info', 'a note since A5');
+    assert.equal(pick(diagnostics, 'unpinned-package')[0].note, true);
     assert.equal(pick(diagnostics, 'insecure-url').length, 1);
     assert.equal(pick(diagnostics, 'remote-code')[0].severity, 'medium');
     assert.ok(facts(diagnostics).every((x) => x.severity !== 'high' && x.level), 'facts carry their level and stop at medium');
@@ -206,6 +207,21 @@ test('a hook path behind ${VAR:-default} is not a literal path; the repository\'
   const up = f.filter((d) => d.code === 'unpinned-package').map((d) => d.message);
   assert.equal(up.length, 1);
   assert.match(up[0], /other-tool/);
+});
+
+test('a leading byte order mark does not stop the scan: the file is read as Claude Code reads it', async () => {
+  const dir = await repo({
+    '.mcp.json': '﻿' + JSON.stringify({ mcpServers: { s: { command: 'npx', args: ['-y', 'some-tool'] } } }),
+    'package.json': '﻿' + JSON.stringify({ name: 'some-tool' }),
+    'CLAUDE.md': '# hi\n',
+  });
+  const r = await runLint([dir], {});
+  assert.ok(!facts(r.diagnostics).some((d) => d.code === 'config-syntax'), 'the BOM is not a syntax error');
+  assert.ok(!facts(r.diagnostics).some((d) => d.code === 'unpinned-package'), 'the package.json behind a BOM still names the own package');
+});
+
+test('unpinned-package and description-too-long are notes (A5: true, rarely a problem)', () => {
+  for (const id of ['unpinned-package', 'description-too-long']) assert.equal(FACTS.find((r) => r.id === id).kind, 'note', id);
 });
 
 test('invisible-characters: overrides, isolates and tags count; embeddings and zero-width spaces do not', async () => {

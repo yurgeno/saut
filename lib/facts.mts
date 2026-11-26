@@ -78,7 +78,7 @@ export const FACTS: FactRule[] = [
   // ---- skills, subagents, commands ----
   { id: 'description-over-spec', kind: 'note', claim: 'The skill description is longer than the 1,024 characters the Agent Skills specification allows.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills'], severity: 'medium', status: 'candidate', source: SPEC,
     run: (m) => m.skills!.filter((s) => s.descriptionChars > 1024).map((s) => ({ file: s.file, line: s.descriptionLine, loads: s.loads, message: `description is ${s.descriptionChars} characters; the specification allows 1,024` })) },
-  { id: 'description-too-long', claim: 'Claude Code cuts the skill listing (description and when_to_use) at 1,536 characters, so the rest never reaches the model.', evidence: 'E1', harnesses: [CC], inputs: ['skills'], severity: 'low', status: 'candidate', source: `${A0} §2.3 (skillListingMaxDescChars)`,
+  { id: 'description-too-long', kind: 'note', claim: 'Claude Code cuts the skill listing (description and when_to_use) at 1,536 characters, so the rest never reaches the model.', evidence: 'E1', harnesses: [CC], inputs: ['skills'], severity: 'low', status: 'candidate', source: `${A0} §2.3 (skillListingMaxDescChars)`,
     run: (m) => m.skills!.filter((s) => s.listingChars > 1536).map((s) => ({ file: s.file, line: s.descriptionLine, loads: s.loads, message: `description and when_to_use are ${s.listingChars} characters; Claude Code lists the first 1,536` })) },
   { id: 'body-over-spec', kind: 'note', claim: 'The SKILL.md body is longer than the 500 lines the specification recommends.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills'], severity: 'low', status: 'candidate', source: SPEC,
     run: (m) => m.skills!.filter((s) => s.bodyLines > 500).map((s) => ({ file: s.file, line: null, loads: s.loads, message: `the body is ${s.bodyLines} lines; the specification recommends at most 500` })) },
@@ -147,7 +147,7 @@ export const FACTS: FactRule[] = [
   { id: 'remote-code', claim: 'A hook or MCP server command downloads code and runs it.', evidence: 'E1', harnesses: [CC, CX], inputs: ['hooks', 'mcp'], severity: 'medium', status: 'candidate', source: `${A0} §2.4, §2.5`,
     run: (m) => [...m.hooks!.map((h) => ({ x: h, what: `hook ${h.event}` })), ...m.mcp!.map((s) => ({ x: s, what: `MCP server "${s.name}"` }))]
       .filter(({ x }) => x.command && downloadExec(x.command) >= 0).map(({ x, what }) => ({ file: x.file, line: x.line, loads: x.loads, message: `${what} downloads code and runs it: ${x.command!.slice(0, 80)}` })) },
-  { id: 'unpinned-package', claim: 'A hook or MCP server command runs a package through a package runner without a pinned version, and the package is not one this repository publishes.', evidence: 'E1', harnesses: [CC, CX], inputs: ['hooks', 'mcp', 'ownPackages'], severity: 'low', status: 'candidate', source: `${A0} §2.4, §2.5`,
+  { id: 'unpinned-package', kind: 'note', claim: 'A hook or MCP server command runs a package through a package runner without a pinned version, and the package is not one this repository publishes.', evidence: 'E1', harnesses: [CC, CX], inputs: ['hooks', 'mcp', 'ownPackages'], severity: 'low', status: 'candidate', source: `${A0} §2.4, §2.5`,
     run: (m) => [...m.hooks!.map((h) => ({ x: h, what: `hook ${h.event}` })), ...m.mcp!.map((s) => ({ x: s, what: `MCP server "${s.name}"` }))].flatMap(({ x, what }) => {
       const p = x.command ? unpinnedRunner(x.command) : null;
       const base = p ? p.pkg.replace(/^(@[^/@]+\/[^@]+|[^@]+)@.*$/, '$1') : null;

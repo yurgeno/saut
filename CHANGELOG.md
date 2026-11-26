@@ -48,6 +48,11 @@ versions are [semantic](https://semver.org/) and each release is tagged.
 
 ### Changed
 
+- `unpinned-package` and `description-too-long` are notes: listed, never counted. On the release
+  measurement (130 repositories SAUT had not seen) their claims held, but they pointed at a real
+  problem in 2 of 11 cases.
+- A file that starts with a byte order mark is read without it. A `.mcp.json` with one stopped the
+  whole scan; Claude Code reads such a file.
 - **Findings sit behind the loading model.** A finding in a file neither Claude Code nor Codex
   loads from the scanned folder is marked `loaded: false`, shown apart and not counted in totals,
   per-harness counts or the exit code. A finding specific to one harness counts only where that

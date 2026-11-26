@@ -299,7 +299,7 @@ async function ownPackagesOf(root: string): Promise<string[]> {
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isFile() && e.name === 'package.json') {
-        try { const n = JSON.parse(await fs.readFile(p, 'utf8')).name; if (typeof n === 'string' && n) names.add(n); } catch { /* not JSON */ }
+        try { const n = JSON.parse((await fs.readFile(p, 'utf8')).replace(/^﻿/, '')).name; if (typeof n === 'string' && n) names.add(n); } catch { /* not JSON */ }
       } else if (e.isFile() && e.name === 'pyproject.toml') {
         const m = /^\[(?:project|tool\.poetry)\][^[]*?^name\s*=\s*["']([^"']+)["']/ms.exec(await fs.readFile(p, 'utf8').catch(() => ''));
         if (m) names.add(m[1]);

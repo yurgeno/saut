@@ -17,7 +17,8 @@ export async function readText(p: string, max = MAX_READ_BYTES): Promise<string>
   try {
     const { size } = await h.stat();
     if (size > max) throw new SautError(`${p} is ${(size / 1048576).toFixed(1)} MB — refusing to read more than ${max / 1048576} MB`);
-    return (await h.readFile({ encoding: 'utf8' })) as string;
+    // a leading byte order mark is not content: Claude Code reads a .mcp.json that starts with one (checked with 2.1.331)
+    return ((await h.readFile({ encoding: 'utf8' })) as string).replace(/^﻿/, '');
   } finally { await h.close(); }
 }
 
