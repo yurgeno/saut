@@ -3,7 +3,7 @@
 All notable changes to SAUT. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions are [semantic](https://semver.org/) and each release is tagged.
 
-## [Unreleased]
+## [0.11.0] - 2026-11-26
 
 ### Added
 
@@ -166,6 +166,7 @@ findings went from 491 to 394. Every difference is one of the classes above; sub
 `no-allowlist` findings are unchanged apart from three descriptive phrases no longer read as
 requests.
 
+[0.11.0]: https://github.com/yurgeno/saut/releases/tag/v0.11.0
 [0.10.0]: https://github.com/yurgeno/saut/releases/tag/v0.10.0
 
 ## [0.9.1] - 2026-11-15
