@@ -35,7 +35,7 @@ const { VERSION, cmdCost, cmdGuidance, cmdHarnesses, cmdLint, cmdPassport, cmdPr
 // Flags are declared, not hand-rolled per branch: a missing value, a non-numeric value or a
 // number out of range is a USAGE error (exit 2) with a message naming the flag — never an
 // undefined that turns into NaN and silently changes behaviour three modules later.
-const BOOL_FLAGS = new Set(['--no-workspace', '--json', '--sarif', '--live', '--exact', '--strict', '--no-taut', '--scan', '--keep', '--fix', '--write']);
+const BOOL_FLAGS = new Set(['--no-workspace', '--no-loading', '--observations', '--json', '--sarif', '--live', '--exact', '--strict', '--no-taut', '--scan', '--keep', '--fix', '--write']);
 const VALUE_FLAGS = {
   '--catalog': 'catalog', '--budget': 'budget', '--taut': 'taut', '--deployment': 'deployment',
   '--scanner': 'scanner', '--workspace': 'workspace', '--since': 'since', '--until': 'until',
@@ -50,7 +50,7 @@ const NUMBER_FLAGS = {
   '--port': { key: 'port', min: 0, max: 65535, int: true },
 };
 const BOOL_KEY = {
-  '--no-workspace': 'noWorkspace',
+  '--no-workspace': 'noWorkspace', '--no-loading': 'noLoading', '--observations': 'observations',
   '--json': 'json', '--sarif': 'sarif', '--live': 'live', '--exact': 'exact', '--strict': 'strict',
   '--no-taut': 'noTaut', '--scan': 'scan', '--keep': 'keep', '--fix': 'fix', '--write': 'write',
 };
@@ -108,7 +108,10 @@ Commands
                        or a git repository URL, see Remote targets)
   cost [paths…]        token passport: always-on (listing) / on-invoke (body + wired agents)
   passport [paths…]    lint + cost + harness matrix as one JSON document
-  report [path | url]  one complete report: what the agent setup can do, findings grouped by
+  inventory [dir]      the loading model as JSON: which file Claude Code and Codex load from the
+                       folder, when (start, on-touch, on-invoke, on-install, support), by what chain
+  report [path | url]  one complete report: what each harness loads from the repository first, then
+                       what the agent setup can do, findings grouped by
                        problem with evidence and fixes, the files, cost. Markdown to stdout, for one
                        harness (--view <id>, default claude-code; the others get a line each);
                        --format html|json, --out <file> (format from its extension). Exit as lint.
@@ -135,6 +138,10 @@ Options
                        (skillspector | snyk agent scan | skill-scanner — rented, never bundled)
   --workspace <dir>    a compiled TAUT workspace: adds the USED column from its local telemetry
                        (--since / --until YYYY-MM-DD)
+  --observations       lint: also show what older rules infer from wording or code (never counted;
+                       only with a loading model, where the rules with a passport give the facts)
+  --no-loading         count findings in files no harness loads from the folder (default: shown
+                       apart, not counted; Claude Code and Codex have a loading model)
   --json | --sarif     machine output (sarif: lint only)
   -h, --help · -V, --version
   --strict             lint exits 1 on medium findings too (default: high only)
@@ -182,7 +189,14 @@ Exit codes: 0 clean/within budget/bench passed · 1 findings/over budget/bench f
 
 const opts = parseArgs(process.argv.slice(2));
 const cmd = opts._.shift();
-const table = { report: cmdReport, lint: cmdLint, cost: cmdCost, passport: cmdPassport, preview: cmdPreview, test: cmdTest, studio: cmdStudio, harnesses: cmdHarnesses, tools: cmdTools, guidance: cmdGuidance };
+// `saut inventory <dir>`: the loading model — which harness loads which file, when and by what chain.
+async function cmdInventory(o) {
+  const { loadModel } = await import('./lib/loading.mts');
+  const model = await loadModel(o._[0] ?? '.');
+  process.stdout.write(JSON.stringify({ tool: { name: 'saut', version: VERSION }, ...model }, null, 1) + '\n');
+  return 0;
+}
+const table = { inventory: cmdInventory, report: cmdReport, lint: cmdLint, cost: cmdCost, passport: cmdPassport, preview: cmdPreview, test: cmdTest, studio: cmdStudio, harnesses: cmdHarnesses, tools: cmdTools, guidance: cmdGuidance };
 // Writes to a pipe are asynchronous: process.exit() right after a large write cuts the output
 // at the pipe buffer (64 KB) — `saut lint --json | jq` got half a document. An empty write's
 // callback fires once everything queued before it has been handed to the OS.

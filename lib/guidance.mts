@@ -182,7 +182,7 @@ export function lintGuidance(a: Artifact, o: GuidanceOptions): Diagnostic[] {
   const bodyLines = lines.length - (a.body.endsWith('\n') ? 1 : 0);     // the empty string after the final newline is not a line
   const at = (i: number) => a.fm.bodyOffset + i;
   if (a.kind === 'skill' && bodyLines > SPEC_BODY_MAX_LINES)
-    d('body-over-spec', 'medium', `the body is ${bodyLines} lines — the guidance keeps SKILL.md under ${SPEC_BODY_MAX_LINES} and moves detail into referenced files`, { line: at(SPEC_BODY_MAX_LINES) });
+    d('body-over-spec', 'low', `the body is ${bodyLines} lines — the guidance keeps SKILL.md under ${SPEC_BODY_MAX_LINES} and moves detail into referenced files`, { line: at(SPEC_BODY_MAX_LINES) });
 
   const prose = proseLines(a.body);
   const phrase = prose.findIndex((l) => UNDERTRIGGER_PHRASE.test(l));

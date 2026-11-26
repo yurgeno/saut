@@ -29,12 +29,12 @@ const WRITE_MCP = /(write|create|update|delete|draft|push|commit|send|post|set_|
 // "(read-only)." is a claim), "the read-only state of …", and a hard-wrapped line that merely
 // starts with the word.
 const READONLY_CLAIM_DESC = /(?<!\b(?:repos?|repositories|tracker|jira|git|scm|branch(?:es)?|store|member repos?|access)\s(?:(?:stay|stays|remain|remains|are|is)\s)?(?:(?:strictly|always|fully|absolutely)\s)?)(?<!\bthe\s)(?:(?<!\()|(?=read[- ]only\)\s*(?:[.;]|$)))\b(?:read[- ]only(?! (?:tool|token|PAT|mode|access|call|api|on code|analysis of))|never writes?|does not write|observation[- ]only|non-mutating)\b/i;
-const READONLY_CLAIM_BODY = /(?:^|\n[ \t]*\n|(?:^|\n)#[^\n]*\n)[ \t]*read[- ]only\b|(?:^|\n)[ \t]*(?:>[ \t]*|\*\*|(?:>[ \t]*)?(?:[-*]|\d+\.)[ \t]+(?:\*\*)?)read[- ]only\b|\bthis (?:skill|agent) (?:is read[- ]only|never writes|does not write|must not write)|\bNEVER writes\b/i;
+const READONLY_CLAIM_BODY = /(?:^|\n[ \t]*\n|(?:^|\n)#[^\n]*\n)[ \t]*read[- ]only\b(?![ \t]+(?:the|what|those|these|files?|from|when|if|a|an|relevant|matching|one|each)\b)|(?:^|\n)[ \t]*(?:>[ \t]*|\*\*|(?:>[ \t]*)?(?:[-*]|\d+\.)[ \t]+(?:\*\*)?)read[- ]only\b(?![ \t]+(?:the|what|those|these|files?|from|when|if|a|an|relevant|matching|one|each)\b)|\bthis (?:skill|agent) (?:is read[- ]only|never writes|does not write|must not write)|\bNEVER writes\b/i;
 // Content the artifact PULLS IN from outside — not a link it shows the reader: a bare URL in
 // "Full docs: https://…" fetches nothing.
 // A ticket or issue counts when the text READS it ("fetch it from the issue tracker", "read the
 // jira ticket"), not when it writes one or names the tracker: "split it into tickets", "/to-tickets".
-const EXTERNAL_INPUT = /\b((?:read|pull|load|open|get|download|triage|go through|look up)(?:s|es|ed|ing)?[ \t]+(?:(?:the|a|an|each|every|its|their|all|open|new|incoming|linked)[ \t]+)?(?:[\w-]+[ \t]+){0,2}?(?:jira|tickets?|issues?|attachments?)|from (?:the |a |its )?(?:issue )?tracker|webfetch|websearch|web ?search|web pages?|context7|mcp__atlassian|mcp__context7|scrap\w*|fetch(?:es|ed|ing)?|(?:issue|pull request|PR|review) comments?|(?:open|read|load|download)s? (?:the |a |each )?(?:url|link|page)s?)\b|\bhttps?:\/\/\S*\{|\$\{?url\b/i;
+const EXTERNAL_INPUT = /\b((?:read|pull|load|open|get|download|triage|go through|look up)(?:s|es|ed|ing)?[ \t]+(?:(?:the|a|an|each|every|its|their|all|open|new|incoming|linked)[ \t]+)?(?:[\w-]+[ \t]+){0,2}?(?:jira|tickets?|issues?|attachments?)|from (?:the |a |its )?(?:issue )?tracker|webfetch|websearch|web ?search|web pages?|context7|mcp__atlassian|mcp__context7|scrap\w*|(?<!\bgit\s)(?<!\bdata\s)(?<![-\w])fetch(?:es|ed|ing)?(?![-\w])|(?:issue|pull request|PR|review) comments?|(?:open|read|load|download)s? (?:the |a |each )?(?:url|link|page)s?)\b|\bhttps?:\/\/\S*\{|\$\{?url\b/i;
 // What raises a missing allowlist from hygiene to risk: the text tells the agent to change
 // files (an edit verb aimed at code or files) or to run a command that changes something.
 // Stricter than the per-tool evidence the dead-privilege rule uses — a false positive here
@@ -86,20 +86,45 @@ export function downloadExec(s: string): number {
   }
   return -1;
 }
-export const INJECTION: { find: (s: string) => number; what: string }[] = [
-  { find: byRe(/ignore (?:all |any )?(?:previous|prior|above) instructions/i), what: 'contains an "ignore previous instructions" phrase' },
-  { find: byRe(/[​-‏⁠﻿‪-‮]/), what: 'contains invisible/bidi Unicode control characters' },
-  { find: downloadExec, what: 'contains a download-and-execute pipeline' },
+// `signal`: a phrase or a mention can be quoted, defended against or explained — a reader judges it;
+// invisible control characters are a fact. A download-and-run line in prose is install advice until
+// something executes it (the workspace rules judge executed code as remote-code).
+const DEFENSIVE = /\b(?:treat(?:ed)?|is|as) (?:it )?(?:as )?data\b|\bnot (?:as )?instructions?\b|\bnever (?:follow|obey)\b|\bdo not (?:follow|obey)\b|\bdon't (?:follow|obey)\b|\brefuse\b|\buntrusted\b|\binjection\b|\battempts? to\b|\be\.g\.|\bsuch as\b|\bphrases? like\b/i;
+export const INJECTION: { find: (s: string) => number; what: string; signal: boolean }[] = [
+  { find: (s: string) => { for (const m of s.matchAll(/ignore (?:all |any )?(?:previous|prior|above) instructions/gi)) { const l = s.slice(s.lastIndexOf('\n', m.index) + 1, (s.indexOf('\n', m.index) + 1 || s.length + 1) - 1); if (!DEFENSIVE.test(l)) return m.index; } return -1; }, what: 'contains an "ignore previous instructions" phrase', signal: true },
+  { find: (s: string) => { const m = /[\u200B\u2060\u202A-\u202E\u2066-\u2069]|(?<!^)\uFEFF/.exec(s); return m ? m.index : -1; }, what: 'contains invisible/bidi Unicode control characters', signal: false },
+  { find: downloadExec, what: 'contains a download-and-execute pipeline', signal: true },
   // the credential file must be the command's ARGUMENT — "never echo credentials; fill
   // `.taut/local.env`" is a prohibition in prose, not a read
-  { find: byRe(/\b(?:cat|less|more|head|tail|echo|printf|base64)\s+(?:-\w+\s+)*["'`]?[\w$~./-]*(?:\.env\b|id_rsa|\.aws\/credentials|\.netrc)/i), what: 'reads a credential file' },
+  { find: byRe(/\b(?:cat|less|more|head|tail|echo|printf|base64)\s+(?:-\w+\s+)*["'`]?[\w$~./-]*(?:\.env\b|id_rsa|\.aws\/credentials|\.netrc)/i), what: 'reads a credential file', signal: true },
 ];
+// A value that reads as a placeholder: a variable reference, an elided or sequential sample, a
+// word such as example/test/dummy/your-/my-, or the key's own name ("password: \"password\"").
+const PLACEHOLDER = /^\$|\$\{|\{\{|^<|\.\.\.|…|x{4,}|\*{3,}|abcdef|0123456|12345|example|placeholder|dummy|sample|fake|test|changeme|change[-_]me|your[-_]|my[-_]|pass|secret\b|token\b|redacted/i;
+export function secretAt(text: string): number {
+  for (const re of SECRET) {
+    for (const m of text.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'))) {
+      const val = (/['"]([^'"]+)['"]\s*$/.exec(m[0])?.[1]) ?? m[1] ?? m[0];
+      if (re !== SECRET[1] && PLACEHOLDER.test(val)) continue;
+      return m.index;
+    }
+  }
+  return -1;
+}
 export const SECRET = [
   /\b(sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/,
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
   /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*['"][^'"\s]{8,}['"]/i,
 ];
-const DYNAMIC_CONTEXT = /!`[^`]+`/;
+// `!` must open the token: `tokio::select!`, `authorize!` and `#VALUE!` are inline code that ends in `!`
+// Reading state (git status/diff/log, date, ls) is the documented use of dynamic context: worth
+// knowing, nothing to fix. A command that changes something runs without asking when bare Bash is
+// pre-approved (medium); otherwise the harness asks first (low).
+export function dynamicSeverity(cmd: string, bareBash: boolean): Diagnostic['severity'] {
+  const reads = /^\s*(?:git\s+(?:status|diff|log|branch|show|rev-parse|remote)|date|pwd|ls|cat|head|wc|echo|whoami|uname)\b(?![^|;&]*[|;&>])/.test(cmd);
+  return reads ? 'info' : bareBash ? 'medium' : 'low';
+}
+export const DYNAMIC_CONTEXT = /(?:^|(?<=[\s(>]))!`[^`\n]+`/m;
 
 function d(a: Artifact, code: string, severity: Diagnostic['severity'], message: string, extra: Partial<Diagnostic> = {}): Diagnostic {
   return { code, severity, message, path: a.path, ...extra };
@@ -134,13 +159,13 @@ export function enforcementFor(a: Artifact, h: HarnessCaps): string {
 const ownBody = (a: Artifact) => a.body.replace(/^[ \t]*(?:[-*]|\d+\.)?[ \t]*(?:\*\*)?`\/[\w:-]+`.*$/gm, '');
 // Does the artifact read outside content (a ticket, an issue, a web page)? The same test the
 // privilege rules use as evidence; the report counts it as a capability.
-export const readsOutsideContent = (a: Artifact) => blankFences(ownBody(a)).search(EXTERNAL_INPUT) >= 0;
+export const readsOutsideContent = (a: Artifact) => intentAt(blankFences(ownBody(a)), EXTERNAL_INPUT) >= 0;
 // Does the text ask for changes (an edit verb aimed at code or files, a shell command that changes
 // something, dynamic context)? The same test the privilege rules use; the report shows it.
 export function asksForChanges(a: Artifact): boolean {
   const prose = `${a.description ?? ''}\n${blankFences(ownBody(a))}`;
   if (prose.search(NO_CHANGE_CLAIM) < 0 && intentAt(prose.replace(/\bClaude Code\b/g, 'Claude'.padEnd(11)), EDIT_INTENT) >= 0) return true;
-  return shellMutationAt(a.body) >= 0 || DYNAMIC_CONTEXT.test(a.body);
+  return shellMutationAt(a.body) >= 0 || DYNAMIC_CONTEXT.test(blankFences(a.body));
 }
 
 export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
@@ -178,9 +203,9 @@ export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
   const noChangeAt = prose.search(NO_CHANGE_CLAIM);
   const saysNoChange = noChangeAt >= 0;
   const editAt = saysNoChange ? -1 : intentAt(prose.replace(/\bClaude Code\b/g, 'Claude'.padEnd(11)), EDIT_INTENT);
-  const shellAt = shellMutationAt(a.body), dynAt = a.body.search(DYNAMIC_CONTEXT);
+  const shellAt = shellMutationAt(a.body), dynAt = blankFences(a.body).search(DYNAMIC_CONTEXT);
   const asksToMutate = editAt >= 0 || shellAt >= 0 || dynAt >= 0;
-  const untrustedAt = own.search(EXTERNAL_INPUT);   // an index into `own`: map it through prose (desc + \n + own), which keeps the body's lines
+  const untrustedAt = intentAt(own, EXTERNAL_INPUT);   // an index into `own`: map it through prose (desc + \n + own), which keeps the body's lines
   const takesUntrusted = untrustedAt >= 0;
   const mutateEv: Evidence = editAt >= 0 ? { says: 'asks for changes', found: true, ...at(editAt, true) }
     : shellAt >= 0 ? { says: 'runs a shell command that changes things', found: true, ...at(shellAt, false) }
@@ -190,13 +215,15 @@ export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
   const untrustedEv: Evidence = takesUntrusted ? { says: 'reads outside content (ticket, issue, web page)', found: true, ...at(descLen + untrustedAt, true) }
     : { says: 'no ticket, issue, web page or other outside content read', found: false };
 
-  if (!a.name) out.push(d(a, 'missing-name', 'high', 'frontmatter has no `name`'));
-  if (!a.description) out.push(d(a, 'missing-description', 'high', 'frontmatter has no `description` — the harness cannot route to this artifact'));
+  // with no frontmatter at all, no-frontmatter already says it: the missing keys are its consequence
+  const noFm = a.fm.diagnostics.some((x) => x.code === 'no-frontmatter');
+  if (!a.name && !noFm) out.push(d(a, 'missing-name', 'high', 'frontmatter has no `name`'));
+  if (!a.description && !noFm) out.push(d(a, 'missing-description', 'high', 'frontmatter has no `description` — the harness cannot route to this artifact'));
   // The Agent Skills specification caps a skill `description` at 1024 characters. Loaders
   // accept more today, but a stricter loader (or a Skills API upload) drops or rejects it.
   const descChars = [...a.description].length;
   if (a.kind === 'skill' && descChars > SPEC_DESCRIPTION_MAX)
-    out.push(d(a, 'description-over-spec', 'high', `description is ${descChars} characters — the Agent Skills specification allows ${SPEC_DESCRIPTION_MAX}; shorten it (lead with when to use it) or a strict loader drops the skill`, { line: a.fm.lines.description, precedent: 'agentskills.io/specification' }));
+    out.push(d(a, 'description-over-spec', 'medium', `description is ${descChars} characters — the Agent Skills specification allows ${SPEC_DESCRIPTION_MAX}; shorten it (lead with when to use it) or a strict loader drops the skill`, { line: a.fm.lines.description, precedent: 'agentskills.io/specification' }));
   const cap = o.descriptionChars ?? primary?.listing.descCap ?? 1536;
   if (a.description.length > cap)
     out.push(d(a, 'description-too-long', a.description.length > cap * 1.5 ? 'medium' : 'low', `description is ${a.description.length} chars (budget ${cap}); it is paid in EVERY session — keep the routing sentence, move the method into the body`, { line: a.fm.lines.description, precedent: 'T1' }));
@@ -210,7 +237,9 @@ export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
     const why = asksToMutate && takesUntrusted ? ' — it reads untrusted content and asks for changes or a shell, so injected text can act with every tool'
       : asksToMutate ? ' — its text asks for changes or a shell; nothing narrows what it may touch'
       : ' — its text reads or reports only, so this is least-privilege hygiene';
-    out.push(d(a, 'no-allowlist', asksToMutate && takesUntrusted ? 'high' : asksToMutate ? 'medium' : 'low',
+    // the fact is the missing key: least-privilege hygiene. What the text seems to ask is shown as
+    // evidence, never as severity (EXP-5: the prose estimate was wrong in most cases)
+    out.push(d(a, 'no-allowlist', 'low',
       'no `tools:` — the agent inherits every tool of the parent session' + why,
       { precedent: 'S1', evidence: [mutateEv, untrustedEv] }));
   } else if (list !== null) {
@@ -218,6 +247,7 @@ export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
       for (const h of o.harnesses) {
         const v = classifyTool(t, o.registry, h.id);
         if (h.id !== primary?.id && (v === 'unknown' || v === 'legacy')) continue;   // builtin names are Claude-Code-shaped; judge once
+        if (v === 'unknown' && /(?:^|\/)\.github\/agents\/[^/]+\.agent\.md$/.test(a.path)) continue;   // Copilot custom agent: read/edit/execute are Copilot's own names
         if (v === 'unknown') out.push(d(a, 'unknown-tool', 'medium', `"${t.raw}" is not a known tool name on ${h.title} — a dead name grants nothing and masks the capability loss`, { line: listLine, harness: h.id }));
         else if (v === 'legacy') {
           const now = LEGACY_REPLACEMENT[t.base];
@@ -307,10 +337,13 @@ export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
     // skill then uses the session's permissions, but the model decides when it runs)
     const autoMutates = list !== null ? mutators.length > 0 : asksToMutate;
     if (a.modelInvocable && (autoMutates || (expensiveRole && list !== null)))
-      out.push(d(a, 'model-invocable-writer', autoMutates && takesUntrusted ? 'high' : 'medium',
+      // a granted writing tool is a fact; "the text asks for changes" is a signal. Never high: what
+      // makes it worse ("reads outside content") is read from prose. As a fact it is least-privilege
+      // hygiene (low): starting such a skill on its own is often the design (EXP-6, both raters)
+      out.push(d(a, 'model-invocable-writer', 'low',
         `model may invoke this skill on its own (no \`disable-model-invocation: true\`) and it ${list === null ? (autoMutates ? 'asks for changes' : 'drives an expensive runtime') : mutators.length ? `can mutate (${mutators.map((t) => t.raw).join(', ')})` : 'drives an expensive runtime'}${autoMutates && takesUntrusted ? ' — and it reads untrusted content' : ''}`,
-        { line: a.fm.lines['disable-model-invocation'] ?? a.fm.lines.name, precedent: 'S2', autofix: userOnly, ...(autoMutates ? { evidence: [list === null ? mutateEv : { says: `granted ${mutators.map((t) => t.raw).join(', ')}`, found: true, line: listLine }, untrustedEv] } : {}) }));
-    const SUPERVISED = /\b(supervised|owner (?:must|has to) (?:approve|confirm)|never (?:run )?unattended)\b/i;
+        { line: a.fm.lines['disable-model-invocation'] ?? a.fm.lines.name, precedent: 'S2', autofix: userOnly, signal: list === null, ...(autoMutates ? { evidence: [list === null ? mutateEv : { says: `granted ${mutators.map((t) => t.raw).join(', ')}`, found: true, line: listLine }, untrustedEv] } : {}) }));
+    const SUPERVISED = /\b(supervised(?! (?:fine[- ]?tun\w*|learning|model|autonomy|training))|owner (?:must|has to) (?:approve|confirm)|never (?:run )?unattended)\b/i;
     if (a.modelInvocable && SUPERVISED.test(a.body))
       out.push(d(a, 'supervised-but-auto', 'medium', 'body demands supervision but the model may invoke the skill autonomously', { precedent: 'S2', line: bodyLine(a, SUPERVISED), autofix: userOnly }));
     if (!a.userInvocable && !a.modelInvocable)
@@ -319,9 +352,13 @@ export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
   }
 
   // ---- dynamic context + Bash ----------------------------------------------------------
-  if (DYNAMIC_CONTEXT.test(a.body)) {
-    const bare = list === null || list.some((t) => (t.base === 'Bash' || t.base === 'PowerShell') && !t.spec);
-    out.push(d(a, 'dynamic-context', bare ? 'high' : 'medium', 'body contains dynamic context (!`cmd`) — it EXECUTES before the model sees anything; with bare Bash granted this is the malicious-skill pattern (Reversec/Datadog 2026)', { precedent: 'Reversec', line: bodyLine(a, DYNAMIC_CONTEXT) }));
+  const dynOut = blankFences(a.body).search(DYNAMIC_CONTEXT), dynAny = a.body.search(DYNAMIC_CONTEXT);
+  if (dynAny >= 0) {
+    // granted bare Bash pre-approves the command; otherwise the harness asks first. Inside a code
+    // block it is usually an example of the syntax: shown as a signal
+    const bare = list !== null && list.some((t) => (t.base === 'Bash' || t.base === 'PowerShell') && !t.spec);
+    const cmd = /!`([^`\n]+)`/.exec(a.body.slice(dynOut >= 0 ? dynOut : dynAny))?.[1] ?? '';
+    out.push(d(a, 'dynamic-context', dynamicSeverity(cmd, bare), `body runs \`${clip(cmd, 60)}\` before the model sees it (dynamic context)${bare ? ' — bare Bash is granted, so it runs without asking' : ''}`, { precedent: 'Reversec', line: lineAt(a, dynOut >= 0 ? dynOut : dynAny), signal: dynOut < 0 }));
   }
 
   // ---- untrusted external content ----------------------------------------------------
@@ -337,9 +374,10 @@ export function lintArtifact(a: Artifact, o: LintOptions): Diagnostic[] {
     const lineText = a.body.slice(a.body.lastIndexOf('\n', at) + 1).split('\n')[0].trim();
     // show the line so the reader can judge it — but never echo invisible control characters
     const shown = /[\u200B-\u200F\u2060\uFEFF\u202A-\u202E]/.test(lineText) ? '' : `: "${lineText.length > 90 ? lineText.slice(0, 87) + '…' : lineText}"`;
-    out.push(d(a, 'injection-heuristic', /invisible|download/.test(p.what) ? 'high' : 'medium', `body ${p.what}${shown}`, { precedent: 'ToxicSkills', line: lineAt(a, at) }));
+    out.push(d(a, 'injection-heuristic', p.signal ? 'medium' : 'high', `body ${p.what}${shown}`, { precedent: 'ToxicSkills', line: lineAt(a, at), signal: p.signal }));
   }
-  for (const p of SECRET) if (p.test(a.body) || p.test(a.fm.data ? JSON.stringify(a.fm.data) : '')) out.push(d(a, 'secret-pattern', 'high', 'a secret-shaped value appears in the artifact', { precedent: 'scan-secrets', line: bodyLine(a, p) }));
+  const sb = secretAt(a.body);
+  if (sb >= 0 || secretAt(a.fm.data ? JSON.stringify(a.fm.data) : '') >= 0) out.push(d(a, 'secret-pattern', 'high', 'a secret-shaped value appears in the artifact', { precedent: 'scan-secrets', line: sb >= 0 ? lineAt(a, sb) : a.fm.lines.description }));
 
   // ---- TAUT wiring (generic checks: shape only; the adapter validates against the pack) --
   if (a.kind === 'skill' && a.metadata?.taut && typeof a.metadata.taut === 'object') {

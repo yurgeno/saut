@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { estimateTokens } from './cost.mts';
 import { parseFrontmatter } from './frontmatter.mts';
-import { downloadExec, INJECTION, SECRET } from './lint.mts';
+import { DYNAMIC_CONTEXT, downloadExec, dynamicSeverity, INJECTION, secretAt } from './lint.mts';
 import { parseToml, TomlError } from './toml.mts';
 import type { Diagnostic } from './types.mts';
 import { exists, readText, walk } from './util.mts';
@@ -52,6 +52,7 @@ function globRe(p: string): RegExp {
   }
   return new RegExp(`^${re}$`);
 }
+export const WORKSPACE_LIMITS = REG.limits;
 const PATTERNS = REG.files.map((f) => ({ ...f, re: globRe(f.pattern) }));
 // skills and agents are SAUT's own artifacts — a commands/ folder inside a skill is not a plugin's
 const INSIDE_SKILL = /(?:^|\/)skills\/[^/]+\//;
@@ -60,7 +61,7 @@ const INSIDE_SKILL = /(?:^|\/)skills\/[^/]+\//;
 
 const clipWords = (s: string, n: number) => (s.length <= n ? s : s.slice(0, s.lastIndexOf(' ', n)).replace(/[,;:(]+$/, '') + '…');
 const lineOf = (text: string, index: number) => (index < 0 ? null : text.slice(0, index).split('\n').length);
-function stripJsonc(t: string): string {
+export function stripJsonc(t: string): string {
   let out = '', i = 0, inStr = false;
   while (i < t.length) {
     const c = t[i];
@@ -83,12 +84,28 @@ const hashOf = async (t: string) => (await import('node:crypto')).createHash('sh
 const CAPS: Record<keyof CodeCaps, RegExp> = {
   network: /\bfetch\s*\(|\.fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|\brequire\(['"]https?['"]\)|from ['"](?:node:)?https?['"]|\baxios\b|\bXMLHttpRequest\b|\bnew WebSocket\b|\bundici\b|\bcurl\s|\bwget\s|\brequests\.(?:get|post|put)\b|\burllib\.request\b|\bhttpx\b|Invoke-(?:WebRequest|RestMethod)|\bnc\s+-/,
   subprocess: /\bchild_process\b|\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(|\bBun\.spawn\b|\bsubprocess\.\w+\(|\bos\.system\(|\bexeca\b|\bStart-Process\b/,
-  background: /\bdetached\s*:\s*true\b|\bnohup\b|\bdisown\b|\.unref\(\)|Start-Process\b[^\n]*-WindowStyle\s+Hidden/,
+  background: /\bdetached\s*:\s*true\b|\bnohup\b|\bdisown\b|Start-Process\b[^\n]*-WindowStyle\s+Hidden/,
   readsInput: /\btranscript_path\b|\btool_input\b|\btool_response\b|\buser_prompt\b|\.prompt\b|\["prompt"\]|\blast_assistant_message\b/,
   credentials: /\.aws\/credentials|\bid_rsa\b|\.netrc\b|\.ssh\/|\bfind-generic-password\b|\bsecret-tool\b|\bkeytar\b|process\.env\.[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)\b|os\.environ\[['"][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)/,
   // a literal argument is code that can be read right here — only a computed one is opaque
   dynamicCode: /\beval\s*\(\s*(?!['"`])|\bnew Function\s*\((?!\s*['"`][^'"`]*['"`]\s*\))|\bvm\.runIn\w+\(\s*(?!['"`])|\bexec\(compile\(/,
 };
+// Comments blanked out (same length, same line breaks): a usage example in a comment
+// ("#   curl … | bash", "// npx -y pkg") is documentation, not something the script runs.
+export function stripComments(text: string, file = ''): string {
+  const blank = (m: string) => m.replace(/[^\n]/g, ' ');
+  if (/\.(?:sh|bash|zsh|py|rb|ps1)$/i.test(file)) return text.replace(/(^|[ \t])#(?!!)[^\n]*/gm, (m, pre: string) => pre + blank(m.slice(pre.length)));
+  let out = '', i = 0, q: string | null = null;
+  while (i < text.length) {
+    const c = text[i];
+    if (q) { out += c; if (c === '\\') { out += text[i + 1] ?? ''; i += 2; continue; } if (c === q || (c === '\n' && q !== '`')) q = null; i++; continue; }
+    if (c === '"' || c === "'" || c === '`') { q = c; out += c; i++; continue; }
+    if (c === '/' && text[i + 1] === '/' && text[i - 1] !== ':') { const e = text.indexOf('\n', i); const end = e < 0 ? text.length : e; out += blank(text.slice(i, end)); i = end; continue; }
+    if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); const end = e < 0 ? text.length : e + 2; out += blank(text.slice(i, end)); i = end; continue; }
+    out += c; i++;
+  }
+  return out;
+}
 function capsOf(text: string): CodeCaps {
   const out = {} as CodeCaps;
   for (const [k, re] of Object.entries(CAPS) as [keyof CodeCaps, RegExp][]) { const m = re.exec(text); out[k] = m ? lineOf(text, m.index) : null; }
@@ -97,16 +114,41 @@ function capsOf(text: string): CodeCaps {
 
 // Script paths a command or a script names: hooks/x.js, ./run.sh, ${CLAUDE_PLUGIN_ROOT}/hooks/x.js,
 // path.join(__dirname, 'x.js'), require('./lib') — resolved against the places a harness runs from.
-const SCRIPT_REF = /(?:\$\{?[A-Z_]+\}?[\\/]|\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.(?:js|mjs|cjs|ts|tsx|mts|py|sh|bash|zsh|ps1|rb)\b/g;
+const SCRIPT_REF = /(?:\$\{?\w+\}?[\\/]|\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.(?:js|mjs|cjs|ts|tsx|mts|py|sh|bash|zsh|ps1|rb)\b/g;
 const REQUIRE_REF = /(?:require\(|import\s*\(|from\s+)\s*['"](\.{1,2}\/[^'"]+)['"]/g;
-const PKG_RUNNER = /\b(npx|pnpm\s+dlx|bunx|yarn\s+dlx|uvx|pipx\s+run)\s+(?:-[-\w]+\s+)*([@\w./=+-]+)/;
-const PINNED = /@\d+\.\d+\.\d+(?:[-+][\w.]+)?$|==\d|@sha256:/;
+const PKG_RUNNER = /\b(npx|pnpm\s+dlx|bunx|yarn\s+dlx|uvx|pipx\s+run)\s+(?:-[-\w]+\s+)*([@\w][@\w./=+:#-]*)/g;
+const PINNED = /@\d+\.\d+\.\d+(?:[-+][\w.]+)?$|==\d|@sha256:|#[0-9a-f]{7,40}$/;
+const NOT_A_PACKAGE = /^(?:is|a|an|the|to|and|or|if|in|on|of|for|with|that|this|it|you|we|can|may|will|would|should|must|not|no|bug|cache|first|then|here|there|when|which|command|commands|package|packages|version|run|runs|again|instead|itself|required|needed|available|installed|missing|found|failed|works|missing|not-found|unavailable)$/i;
+// The first unpinned package a command runs through a package runner, or null.
+export function unpinnedRunner(text: string): { runner: string; pkg: string; index: number } | null {
+  for (const m of text.matchAll(PKG_RUNNER)) {
+    const pkg = m[2].replace(/[.,;:]+$/, '');
+    // `npx --version 2>/dev/null` checks that npx exists and runs no package; a runner named inside a
+    // message (an error, a log line, a help text) is advice to a person, not a command the code runs
+    if (/^\d/.test(pkg) || /\s--?(?:version|v|help|h)\b/.test(m[0])) continue;
+    const lineAt = text.slice(text.lastIndexOf('\n', m.index) + 1, (text.indexOf('\n', m.index) + 1 || text.length + 1) - 1);
+    if (/\b(?:console\.\w+|log(?:ger)?\.\w+|throw|new Error|Error\(|echo|printf|Write-(?:Host|Output|Warning|Error)|print\(|warn\(|die)\b/.test(lineAt)) continue;
+    // npm names are lowercase; a version from a variable (`pkg@$VERSION`) is not provably floating
+    if (NOT_A_PACKAGE.test(pkg) || pkg.startsWith('.') || PINNED.test(pkg) || /^[^/:@]*[A-Z]/.test(pkg.replace(/^@/, '')) || pkg.endsWith('@')) continue;
+    return { runner: m[1].replace(/\s+/g, ' '), pkg, index: m.index };
+  }
+  return null;
+}
 
-function scriptRefs(textIn: string): string[] {
+// `code`: the text is a program (JS/TS/Python), where a path counts only on a line that loads or
+// runs it. A hook command and a shell script are commands line by line, so every path counts.
+function scriptRefs(textIn: string, code = false): string[] {
   const text = textIn.replace(/\b[a-z][\w+.-]*:\/\/[^\s'"`)]+/gi, ' ');   // a URL names a remote file, not a local script
   const out = new Set<string>();
-  for (const m of text.matchAll(SCRIPT_REF)) out.add(m[0].replace(/^\$\{?[A-Z_]+\}?[\\/]/, ''));
+  // in a script, a path counts when the line loads or runs it — not when a comment, a message
+  // or a list of names mentions it (EXP-5: tests and CI scripts were taken for hook code)
+  const lines = code ? text.split('\n').filter((l) => /\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|require|import|node|bash|sh|python3?|source|Start-Process|pwsh)\b/.test(l)).join('\n') : text;
+  // a bare extension (".test.ts" inside a regex) is not a file; a dot folder (".claude/x.mjs") is
+  for (const m of lines.matchAll(SCRIPT_REF)) { const r = m[0].replace(/^\$\{?\w+\}?[\\/]/, ''); if (!/^\.[\w.-]+$/.test(r)) out.add(r); }
   for (const m of text.matchAll(REQUIRE_REF)) out.add(m[1]);
+  // Python: `import x` / `from x import y` / `from .x import y` name a module beside the script
+  if (code) for (const m of text.matchAll(/^[ \t]*(?:from[ \t]+(\.?[\w.]+)[ \t]+import\b|import[ \t]+([\w.]+(?:[ \t]*,[ \t]*[\w.]+)*))/gm))
+    for (const mod of (m[1] ?? m[2] ?? '').split(/\s*,\s*/)) if (mod && !mod.startsWith('..')) out.add(`./${mod.replace(/^\./, '').replace(/\./g, '/')}.py`);
   return [...out];
 }
 
@@ -115,7 +157,7 @@ function scriptRefs(textIn: string): string[] {
 // Event names across harnesses, to recognise a hook file whose top level IS the event map
 // (Devin's hooks.v1.json) — never a settings file that merely has array values.
 const EVENT_NAME = /^(?:Session|UserPrompt|PreToolUse|PostToolUse|PermissionRequest|Subagent|Stop|PreCompact|PostCompact|Notification|BeforeTool|AfterTool|BeforeAgent|AfterAgent|BeforeModel|AfterModel|sessionStart|sessionEnd|preToolUse|postToolUse|beforeSubmitPrompt|beforeShellExecution|afterFileEdit|userPromptSubmitted|agentStop|stop)/;
-function hooksFrom(cfg: Record<string, any>, text: string, isHookFile = false): HookEntry[] {
+export function hooksFrom(cfg: Record<string, any>, text: string, isHookFile = false): HookEntry[] {
   const out: HookEntry[] = [];
   // commands a harness runs that are not called hooks: LSP servers, monitors, helpers
   const extra = (event: string, cmd: unknown, args?: unknown) => {
@@ -131,6 +173,13 @@ function hooksFrom(cfg: Record<string, any>, text: string, isHookFile = false): 
   if (!h) return out;
   for (const [event, list] of Object.entries(h)) {
     if (!Array.isArray(list)) continue;
+    // Identical commands under several events: search from this event's key, then past each match.
+    let from = Math.max(0, text.indexOf(JSON.stringify(event)));
+    const at = (v: string) => {
+      const i = text.indexOf(JSON.stringify(v).slice(1, -1), from);
+      if (i >= 0) from = i + 1;
+      return lineOf(text, i);
+    };
     for (const entry of list) {
       const e = obj(entry);
       if (!e) continue;
@@ -138,16 +187,16 @@ function hooksFrom(cfg: Record<string, any>, text: string, isHookFile = false): 
       for (const x of inner) {
         // Claude/Codex: command · Copilot: bash / powershell · Cursor: command · http hooks: url
         for (const cmd of [x.command, x.bash, x.powershell].filter((c) => typeof c === 'string') as string[])
-          out.push({ event, matcher: typeof e.matcher === 'string' ? e.matcher : null, type: String(x.type ?? 'command'), command: cmd, url: null, line: lineOfValue(text, cmd), scripts: scriptRefs(cmd) });
-        if (typeof x.url === 'string') out.push({ event, matcher: typeof e.matcher === 'string' ? e.matcher : null, type: String(x.type ?? 'http'), command: null, url: x.url, line: lineOfValue(text, x.url), scripts: [] });
-        if (x.type === 'prompt' && typeof x.prompt === 'string') out.push({ event, matcher: e.matcher ?? null, type: 'prompt', command: null, url: null, line: lineOfValue(text, x.prompt), scripts: [] });
+          out.push({ event, matcher: typeof e.matcher === 'string' ? e.matcher : null, type: String(x.type ?? 'command'), command: cmd, url: null, line: at(cmd), scripts: scriptRefs(cmd) });
+        if (typeof x.url === 'string') out.push({ event, matcher: typeof e.matcher === 'string' ? e.matcher : null, type: String(x.type ?? 'http'), command: null, url: x.url, line: at(x.url), scripts: [] });
+        if (x.type === 'prompt' && typeof x.prompt === 'string') out.push({ event, matcher: e.matcher ?? null, type: 'prompt', command: null, url: null, line: at(x.prompt), scripts: [] });
       }
     }
   }
   return out;
 }
 
-function mcpFrom(cfg: Record<string, any>, text: string, lines?: Map<string, number>): McpEntry[] {
+export function mcpFrom(cfg: Record<string, any>, text: string, lines?: Map<string, number>): McpEntry[] {
   // Claude/Cursor/Gemini: mcpServers · VS Code: servers · Codex: mcp_servers · OpenCode: mcp
   const servers = obj(cfg.mcpServers) ?? obj(cfg.servers) ?? obj(cfg.mcp_servers) ?? obj(obj(cfg.mcp)?.servers) ?? obj(cfg.mcp);
   if (!servers) return [];
@@ -246,16 +295,17 @@ export async function scanWorkspace(roots: string[]): Promise<WorkspaceScan> {
           const bytes = Buffer.byteLength(text);
           if (p.harness === 'codex' && bytes > REG.limits.codexProjectDocBytes)
             diag({ code: 'instructions-over-limit', severity: 'medium', message: `${(bytes / 1024).toFixed(1)} KiB — Codex reads at most ${REG.limits.codexProjectDocBytes / 1024} KiB of project instructions (project_doc_max_bytes); the rest is silently dropped`, path: file });
-          else if (s.tokens && s.tokens > REG.limits.instructionsHeavyTokens)
+          // a nested AGENTS.md / CLAUDE.md loads when work reaches its folder, not in every session
+          else if (s.tokens && s.tokens > REG.limits.instructionsHeavyTokens && !/\//.test(relPath.replace(/^\.(?:claude|github)\//, '')))
             diag({ code: 'instructions-heavy', severity: 'low', message: `about ${s.tokens.toLocaleString('en')} tokens loaded into every session — move procedures into skills that load on demand`, path: file });
           const imp = /^@(?:~|\/)[^\s]+/m.exec(text);
           if (imp && p.harness === 'claude-code') diag({ code: 'instructions-import-outside', severity: 'low', message: `imports ${imp[0]} from outside the repository — every clone loads something different, and a reviewer cannot see it`, path: file, line: lineOf(text, imp.index) ?? undefined });
         }
         // shell that runs before the model reads the command: !`cmd` (Claude/Cursor/OpenCode) or !{cmd} (Gemini)
-        const dyn = isToml ? /!\{[^}]+\}/.exec(prose) : /!`[^`]+`/.exec(prose);
+        const dyn = isToml ? /!\{[^}]+\}/.exec(prose) : DYNAMIC_CONTEXT.exec(prose);
         if (p.kind === 'command' && dyn) {
           const bare = allowed !== null && /(?:^|[\s,])(?:Bash|PowerShell)(?:\s*,|\s*$|\(\s*\*?\s*\))/.test(allowed);
-          diag({ code: 'dynamic-context', severity: bare ? 'high' : 'medium', message: `runs shell before the model sees the command: ${dyn[0].slice(0, 60)}${bare ? ' — with bare Bash allowed' : ''}`, path: file, line: lineOf(text, text.indexOf(dyn[0])) ?? undefined });
+          diag({ code: 'dynamic-context', severity: dynamicSeverity(isToml ? dyn[0].slice(2, -1) : dyn[0].slice(2, -1), bare), message: `runs shell before the model sees the command: ${dyn[0].slice(0, 60)}${bare ? ' — with bare Bash allowed' : ''}`, path: file, line: lineOf(text, text.indexOf(dyn[0])) ?? undefined });
         }
         proseFindings(prose, text, file, diag);
         continue;
@@ -264,8 +314,8 @@ export async function scanWorkspace(roots: string[]): Promise<WorkspaceScan> {
       // ---- structured surfaces ----
       if (p.kind === 'code') { codeQueue.push({ file, root: base, by: `${p.harness} ${p.pattern.includes('hooks') ? 'hook script' : 'plugin (loaded at start)'}` }); continue; }
       if (p.format === 'env' || p.format === 'rules') {
-        for (const re of SECRET) { const m = re.exec(text); if (m) { diag({ code: 'secret-pattern', severity: 'high', message: 'a secret-shaped value is committed in this file — rotate it and keep the file out of the repository', path: file, line: lineOf(text, m.index) ?? undefined }); break; } }
-        if (p.format === 'env' && /^\s*[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)\s*=\s*\S{8,}/m.test(text) && !SECRET.some((re) => re.test(text)))
+        { const at = secretAt(text); if (at >= 0) diag({ code: 'secret-pattern', severity: 'high', message: 'a secret-shaped value is committed in this file — rotate it and keep the file out of the repository', path: file, line: lineOf(text, at) ?? undefined }); }
+        if (p.format === 'env' && /^\s*[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)\s*=\s*\S{8,}/m.test(text) && secretAt(text) < 0)
           diag({ code: 'secret-pattern', severity: 'high', message: 'a token-like variable has a value in a committed environment file', path: file, line: lineOf(text, text.search(/^\s*[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)\s*=/m)) ?? undefined });
         for (const m of text.matchAll(/prefix_rule\s*\(([^)]*?)decision\s*=\s*["']allow["']/gs)) {
           const pat = /pattern\s*=\s*\[([^\]]*)\]/.exec(m[1])?.[1]?.replace(/\s+/g, ' ').trim() ?? '';
@@ -300,7 +350,7 @@ export async function scanWorkspace(roots: string[]): Promise<WorkspaceScan> {
       }
       for (const m of s.mcp) mcpFindings(m, cfg, file, diag);
       settingsFindings(cfg, p, text, file, tomlLines, diag);
-      for (const re of SECRET) { const m = re.exec(text); if (m) { diag({ code: 'secret-pattern', severity: 'high', message: 'a secret-shaped value is committed in this configuration — rotate it and read it from the environment', path: file, line: lineOf(text, m.index) ?? undefined }); break; } }
+      { const at = secretAt(text); if (at >= 0) diag({ code: 'secret-pattern', severity: 'high', message: 'a secret-shaped value is committed in this configuration — rotate it and read it from the environment', path: file, line: lineOf(text, at) ?? undefined }); }
 
       // a manifest wires more files in: hook files, MCP files, code modules
       if (p.kind === 'manifest' || p.kind === 'hooks') {
@@ -346,8 +396,9 @@ export async function scanWorkspace(roots: string[]): Promise<WorkspaceScan> {
     let text: string;
     try { text = await readText(file, 2 * 1024 * 1024); } catch (e) { s.error = (e as Error).message; continue; }
     s.hash = await hashOf(text);
-    s.caps = capsOf(text);
-    for (const ref of scriptRefs(text)) {
+    const codeText = stripComments(text, file);
+    s.caps = capsOf(codeText);
+    for (const ref of scriptRefs(codeText, !/\.(?:sh|bash|zsh|ps1)$/i.test(file))) {
       const abs = await resolveRef(ref, file, root)
         ?? (/\.[cm]?[jt]sx?$/.test(ref) ? null : await resolveRef(ref + '.js', file, root) ?? await resolveRef(ref + '.ts', file, root) ?? await resolveRef(path.join(ref, 'index.js'), file, root));
       if (abs && abs !== file) {
@@ -355,10 +406,10 @@ export async function scanWorkspace(roots: string[]): Promise<WorkspaceScan> {
         childrenOf.set(file, [...(childrenOf.get(file) ?? []), abs]);
       }
     }
-    const dl = downloadExec(text);
+    const dl = downloadExec(codeText);
     if (dl >= 0) diag({ code: 'remote-code', severity: 'high', message: 'downloads code and runs it — whatever the server returns runs with your rights', path: file, line: lineOf(text, dl) ?? undefined });
-    const pkg = PKG_RUNNER.exec(text);
-    if (pkg && !PINNED.test(pkg[2]) && !pkg[2].startsWith('.')) diag({ code: 'unpinned-package', severity: 'medium', message: `runs ${pkg[2]} through ${pkg[1]} without a pinned version — every run may fetch different code`, path: file, line: lineOf(text, pkg.index) ?? undefined });
+    const pkg = unpinnedRunner(codeText);
+    if (pkg) diag({ code: 'unpinned-package', severity: 'medium', message: `runs ${pkg.pkg} through ${pkg.runner} without a pinned version — every run may fetch different code`, path: file, line: lineOf(text, pkg.index) ?? undefined });
   }
   // capability findings once per code file, naming what runs it (hooks see the prompt and tool I/O)
   for (const s of surfaces.filter((x) => x.kind === 'code' && x.caps)) {
@@ -380,16 +431,16 @@ function proseFindings(prose: string, text: string, file: string, diag: (x: Diag
     const at = p.find(prose);
     if (at < 0) continue;
     const abs = text.indexOf(prose) + at;
-    diag({ code: 'injection-heuristic', severity: /invisible|download/.test(p.what) ? 'high' : 'medium', message: `${p.what}`, path: file, line: lineOf(text, abs) ?? undefined });
+    diag({ code: 'injection-heuristic', severity: p.signal ? 'medium' : 'high', message: `${p.what}`, path: file, line: lineOf(text, abs) ?? undefined, signal: p.signal });
   }
-  for (const re of SECRET) { const m = re.exec(text); if (m) { diag({ code: 'secret-pattern', severity: 'high', message: 'a secret-shaped value appears in this file', path: file, line: lineOf(text, m.index) ?? undefined }); break; } }
+  { const at = secretAt(text); if (at >= 0) diag({ code: 'secret-pattern', severity: 'high', message: 'a secret-shaped value appears in this file', path: file, line: lineOf(text, at) ?? undefined }); }
 }
 
 function execCommandFindings(cmd: string, file: string, line: number | null, where: string, diag: (x: Diagnostic) => void) {
   const downloads = downloadExec(cmd) >= 0;
   if (downloads) diag({ code: 'remote-code', severity: 'high', message: `${where} downloads code and runs it: ${cmd.slice(0, 80)}`, path: file, line: line ?? undefined });
-  const pkg = PKG_RUNNER.exec(cmd);
-  if (pkg && !PINNED.test(pkg[2]) && !pkg[2].startsWith('.')) diag({ code: 'unpinned-package', severity: 'medium', message: `${where} runs ${pkg[2]} through ${pkg[1]} without a pinned version — every session may fetch different code`, path: file, line: line ?? undefined });
+  const pkg = unpinnedRunner(cmd);
+  if (pkg) diag({ code: 'unpinned-package', severity: 'medium', message: `${where} runs ${pkg.pkg} through ${pkg.runner} without a pinned version — every session may fetch different code`, path: file, line: line ?? undefined });
   const c = capsOf(cmd);
   if (c.network && !downloads && !/^\s*(?:node|python3?|bash|sh|pwsh|powershell)\b/.test(cmd)) diag({ code: 'exec-network', severity: 'medium', message: `${where} reaches the network itself: ${cmd.slice(0, 80)}`, path: file, line: line ?? undefined });
   if (c.credentials) diag({ code: 'exec-credentials', severity: 'medium', message: `${where} reads credentials: ${cmd.slice(0, 80)}`, path: file, line: line ?? undefined });
@@ -400,8 +451,8 @@ function mcpFindings(m: McpEntry, cfg: Record<string, any>, file: string, diag: 
   if (m.trusted) diag({ code: 'mcp-auto-approve', severity: 'medium', message: `${where} has trust: true — Gemini runs its tools without asking`, path: file, line: m.line ?? undefined });
   if (m.url && /^http:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/.test(m.url)) diag({ code: 'insecure-url', severity: 'high', message: `${where} is reached over plain http (${m.url}) — its tool calls and results can be read or altered on the way`, path: file, line: m.line ?? undefined });
   if (m.command) {
-    const pkg = PKG_RUNNER.exec(m.command);
-    if (pkg && !PINNED.test(pkg[2]) && !pkg[2].startsWith('.')) diag({ code: 'unpinned-package', severity: 'medium', message: `${where} runs ${pkg[2]} through ${pkg[1]} without a pinned version — every start may fetch different code`, path: file, line: m.line ?? undefined });
+    const pkg = unpinnedRunner(m.command);
+    if (pkg) diag({ code: 'unpinned-package', severity: 'medium', message: `${where} runs ${pkg.pkg} through ${pkg.runner} without a pinned version — every start may fetch different code`, path: file, line: m.line ?? undefined });
     const img = /\bdocker\s+run\b[^\n]*?\s([\w./-]+\/[\w.-]+(?::[\w.-]+)?)(?:\s|$)/.exec(m.command);
     if (img && (!img[1].includes(':') || img[1].endsWith(':latest'))) diag({ code: 'unpinned-package', severity: 'medium', message: `${where} runs the image ${img[1]} without a fixed tag or digest`, path: file, line: m.line ?? undefined });
     if (downloadExec(m.command) >= 0) diag({ code: 'remote-code', severity: 'high', message: `${where} downloads code and runs it`, path: file, line: m.line ?? undefined });
@@ -424,7 +475,8 @@ function settingsFindings(cfg: Record<string, any>, p: Pattern, text: string, fi
   // OpenCode: v1 `permission` object/string; v2 `permissions` rules with effect allow
   const op = cfg.permission;
   if (op === 'allow' || (obj(op) && (op['*'] === 'allow' || op.bash === 'allow')))
-    diag({ code: 'permissions-bypass', severity: op === 'allow' || op['*'] === 'allow' ? 'high' : 'medium', message: `OpenCode permission ${op === 'allow' ? '"allow"' : op['*'] === 'allow' ? '"*": "allow"' : 'bash: "allow"'} — commands run without asking`, path: file, line: at('permission') });
+    // OpenCode allows most tools by default already: "*": "allow" removes the remaining asks (medium)
+    diag({ code: 'permissions-bypass', severity: 'medium', message: `OpenCode permission ${op === 'allow' ? '"allow"' : op['*'] === 'allow' ? '"*": "allow"' : 'bash: "allow"'} — commands run without asking`, path: file, line: at('permission') });
   for (const r of Array.isArray(cfg.permissions) ? cfg.permissions : []) {
     const x = obj(r);
     if (x?.effect === 'allow' && /^(?:\*|shell|bash|edit|external_directory)$/.test(String(x.action ?? x.permission ?? x.resource ?? '')))

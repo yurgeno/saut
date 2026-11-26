@@ -104,6 +104,8 @@ export async function startStudio(root: string, studioOpts: Opts & { port?: numb
   const remote = repo ?? null;
   let opts: Opts & { port?: number } = { ...rest, remote: undefined };
   if (remote) opts = { ...opts, live: false };
+  // the Studio is the author's workbench for a pack: every rule, as before the loading model (v2 view: A4)
+  opts = { ...opts, noLoading: true };
   const locked = !!remote || launcher;   // nothing local to change
   const opened: { id: string; handle: StudioHandle; fetched: Fetched }[] = [];
   const token = crypto.randomBytes(16).toString('hex');

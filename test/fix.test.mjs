@@ -97,7 +97,7 @@ test('round trip: every autofix the fixture pack proposes removes its finding an
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-fixrt-'));
   await fs.cp(PACK, root, { recursive: true });
   try {
-    const { diagnostics } = await runLint([root], { _: [root], harness: [] });
+    const { diagnostics } = await runLint([root], { _: [root], harness: [], noLoading: true });
     const fixable = diagnostics.filter((x) => x.autofix);
     const codes = new Set(fixable.map((x) => x.code));
     for (const c of ['dead-privilege', 'model-invocable-writer', 'supervised-but-auto', 'readonly-not-enforced']) assert.ok(codes.has(c), `the fixture pack exercises ${c}`);
@@ -106,7 +106,7 @@ test('round trip: every autofix the fixture pack proposes removes its finding an
       const r = applyFix(text, x.autofix);
       assert.ok(r.ok, `${x.code} ${x.autofix.label}: ${r.reason}`);
       await fs.writeFile(x.path, r.text);
-      const after = (await runLint([x.path], { _: [x.path], harness: [] })).diagnostics;
+      const after = (await runLint([x.path], { _: [x.path], harness: [], noLoading: true })).diagnostics;
       assert.ok(!after.some((y) => y.code === x.code && JSON.stringify(y.autofix) === JSON.stringify(x.autofix)), `${x.code} still fires after "${x.autofix.label}"`);
       assert.ok(!after.some((y) => y.code === 'frontmatter-syntax'), `${x.autofix.label} broke the frontmatter`);
       await fs.writeFile(x.path, text);                       // one fix at a time, from the original

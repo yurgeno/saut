@@ -5,6 +5,123 @@ versions are [semantic](https://semver.org/) and each release is tagged.
 
 ## [Unreleased]
 
+### Added
+
+- **Loading model** for Claude Code and Codex (`lib/loading.mts`): which file of a repository the
+  harness loads when started at its root, when (`start`, `on-touch`, `on-invoke`, `on-install`,
+  `support`) and by what chain, from the harness documentation and live runs. No folder-name
+  lists: a file no loading rule reaches is not loaded. `saut inventory <dir>` prints it as JSON.
+- **The report opens with the inventory**: what the chosen harness loads from the repository,
+  grouped by when, with the trust or review step that applies, then the agent files SAUT found
+  that the harness does not load from here. JSON: `inventory`, `loadingNote`, `views[].evaluated`,
+  `views[].counts.notLoaded`, `totals.notLoaded`, findings' `loaded` and `loads`.
+- `--no-loading`: count every finding as before (a skill pack checked before it is published).
+- **Facts with a passport** (`lib/extract.mts`, `lib/facts.mts`): 25 rules, each with one claim,
+  its evidence level (E1 a value read off a file, E2 a path a file names literally), the harnesses
+  where it holds, the model fields it reads and its source. A rule that reads a field its passport
+  does not list fails at run time. New rules: `tool-typo` (a capitalised name one or two letters
+  from a Claude Code tool), `invisible-characters` (the fact half of `injection-heuristic`),
+  `agent-tools-ignored` (a subagent's tool list under `allowedTools:` or another key Claude Code
+  does not read, so the subagent inherits every tool). `no-allowlist` and `legacy-tool` are
+  observations: true, but rarely a problem on real repositories. A runtime claim on a file
+  nothing loads reads "if someone installs it: …".
+- Hook findings point at their own line when several events run the same command.
+- **Notes.** A fact that is true but often intended is a note: `description-over-spec`,
+  `body-over-spec`, `duplicate-key`, `unreachable`, `dynamic-context`, `instructions-heavy`,
+  `instructions-import-outside`. Notes are listed (lint: `note`; report: a Notes section;
+  JSON: `note: true`, `counts.notes`, `totals.notes`), never counted and never fail the run.
+- `model-invocable-writer` needs both a file writer and any shell command pre-approved; one of the
+  two alone is the note `model-invocable-preapproved`.
+- `invisible-characters` counts bidi overrides and isolates and Unicode tag characters; embeddings
+  and zero-width spaces, common in copied text, are not this fact.
+- `unpinned-package` skips a package the repository publishes itself (a `package.json` or
+  `pyproject.toml` name anywhere in the tree, up to six levels down).
+- A hook path behind `${VAR:-default}` reads as `${VAR}/…`, not as a literal path.
+- `instructions-heavy` counts the 32 KiB Codex reads, not the whole file, for Codex.
+- `no-frontmatter` is a Codex claim: Codex skips a SKILL.md without frontmatter, Claude Code lists
+  it under the folder name and the first line of the body.
+- A hook under an event Codex does not dispatch (a Cursor hooks file in a plugin) is not a Codex fact.
+- `--observations`: `saut lint` also shows what the older rules infer from wording or code.
+
+### Changed
+
+- **Findings sit behind the loading model.** A finding in a file neither Claude Code nor Codex
+  loads from the scanned folder is marked `loaded: false`, shown apart and not counted in totals,
+  per-harness counts or the exit code. A finding specific to one harness counts only where that
+  harness loads the file. It applies to one directory target that is not a TAUT pack; a skill
+  directory as the target is checked as that skill.
+- Harnesses without a loading model (Copilot, Cursor, OpenCode) are reported as not evaluated.
+- **With a loading model only facts count.** Every other finding is an observation: not counted,
+  not in `saut report`, shown by `saut lint --observations`. Among them: `secret-pattern` (use a
+  content scanner), `unknown-tool`, `unknown-mcp-server` and `unknown-mcp-tool` (SAUT cannot know
+  every name), `exec-*`, `dead-privilege`, `readonly-*` and the other rules that read prose.
+- Severity stops at **medium** until a rule is measured on unseen repositories, and a medium fact
+  exits 1. Claims narrowed to what the loader tables support: Claude Code ignores
+  `bypassPermissions` and `auto` from project settings (no finding); Codex `danger-full-access` and
+  `approval_policy = "never"` say they apply only in a trusted project; `dynamic-context` is a fact
+  only when `allowed-tools` pre-approves the command (otherwise the call stops); `unpinned-package`,
+  `remote-code` and `insecure-url` read only hook and MCP configuration, not script code;
+  `missing-file` follows only literal paths, with `${CLAUDE_PLUGIN_ROOT}` taken from the loading
+  model; `frontmatter-syntax` is a fact only for an unclosed block; `missing-description` and
+  `missing-name` for Claude Code subagents; `description-too-long` is the 1,536-character listing cut.
+- The Studio keeps every rule as before (`--no-loading`) until its v2 view.
+
+## [0.11.0] - 2026-11-15
+
+A review of the reports for 50 public repositories (376 findings judged against the files: would
+the maintainer accept it?) found that 9 % of the high findings held as written. Most wrong findings
+were inferences from prose and pattern matches on comments, inline code and placeholders. This
+release separates what is read off a file from what is inferred, and fixes each class of mistake
+found there. Every finding the review judged a real problem is still reported, as a fact or a
+signal, except one whose only evidence was a misread `!`.
+
+### Added
+
+- **Facts and signals.** A finding inferred from wording or code patterns is a *signal*: listed
+  apart with the line it rests on, never high, not counted in totals, per-harness counts or the
+  exit code. JSON findings carry `signal`; totals and views carry `signals`.
+- **Tests and examples are not counted.** Findings in `test/`, `fixtures/`, `examples/`,
+  `samples/`, `demo/` and similar folders carry `live: false` and are shown apart (`notLive`).
+
+### Changed
+
+- `no-allowlist` (subagent without `tools:`) is low; what its text asks for stays as evidence.
+- `model-invocable-writer` is low: a fact when a tool list pre-approves a writing tool, a signal
+  when only the text asks for changes. A second review (EXP-6) found that starting such a skill on
+  its own is usually what it is for; what remains is least-privilege hygiene.
+- OpenCode `"*": "allow"` is medium: OpenCode allows most tools by default already.
+- `unpinned-package` ignores `npx --version` checks and runners named inside messages (errors,
+  logs, `echo`).
+- `description-over-spec` is medium until a loader is shown to drop such a skill; `body-over-spec`
+  is low.
+- `dynamic-context`: info when the command only reads state (`git status`, `date`), medium for a
+  changing command with bare Bash pre-approved, low otherwise. `!` at the end of inline code
+  (`` `select!` ``, `` `#VALUE!` ``) is no longer dynamic context.
+- `injection-heuristic`: invisible and bidi control characters stay a high fact (emoji and Persian
+  joiners no longer count); the phrase, download-in-prose and credential-file checks are signals,
+  and the phrase is ignored inside a defensive "data, not instructions" rule.
+- `secret-pattern` ignores placeholders: variable references, elided or sequential samples and
+  values that name themselves (`example`, `test`, `my-token`, `password`).
+- Executed code is read without its comments: `remote-code`, `unpinned-package` and the `exec-*`
+  rules no longer fire on usage examples in comments. A script is followed only through lines that
+  load or run it. `unpinned-package` reads only lowercase package names (not "npx is required"),
+  keeps `github:owner/repo` whole, and treats a version from a variable as not provably floating.
+- Frontmatter: multi-line plain and quoted values, keys with `/` and nested lists under list items
+  parse as YAML does (no false `frontmatter-syntax` on 8,247 public SKILL.md files compared with a
+  YAML parser). A space-delimited `allowed-tools` is read as the specification writes it.
+- "Reads outside content" ignores `git fetch`, "data fetching" and prohibitions ("never fetch");
+  "Read only the matching file" is not a read-only claim; "supervised fine-tuning" is not a demand
+  for supervision.
+- Copilot custom agents (`.github/agents/*.agent.md`) are not checked against Claude Code tool names.
+- A nested `AGENTS.md` / `CLAUDE.md` is not reported as loaded in every session.
+- A SKILL.md without frontmatter outside a `skills/` folder is an info note; a SKILL.md that holds
+  only a path (a symlink checked out as a file) is skipped.
+
+### Fixed
+
+- An `.mcp.json` with `env` as an object (the Claude Code format) stopped the whole scan.
+- A referenced file that cannot be read no longer stops the report (it is left out of the cost).
+
 ## [0.10.0] - 2026-11-15
 
 The rules were recalibrated after a review of the reports for obra/superpowers and

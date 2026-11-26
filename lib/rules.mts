@@ -8,7 +8,8 @@ import type { Diagnostic, RuleCategory } from './types.mts';
 
 // `heuristic`: the rule reads prose or patterns and can be wrong about a particular artifact.
 // `section`: the RULES.md section, when it is not the category's (the agent-workspace rules).
-export interface RuleInfo { category: RuleCategory; title: string; why: string; fix: string; heuristic?: boolean; section?: string }
+// `signal`: every finding of the rule is a signal (see Diagnostic.signal); a rule can also mark single findings.
+export interface RuleInfo { category: RuleCategory; title: string; why: string; fix: string; heuristic?: boolean; signal?: boolean; section?: string }
 
 const DOC = 'https://github.com/yurgeno/saut/blob/master/docs/RULES.md';
 const SECTION: Record<RuleCategory, string> = {
@@ -25,6 +26,16 @@ export const RULES: Record<string, RuleInfo> = {
     category: 'security', section: 'privileges', title: 'Subagent without a tool list',
     why: 'A subagent without `tools:` inherits every tool of the session that starts it (writes, web, every MCP server), whatever its text says it does. On Claude Code a tool list holds a subagent to those tools. A skill is not checked by this rule: its `allowed-tools` restricts nothing on any harness.',
     fix: 'Declare the tools the body actually uses in `tools:`. Start from Read, Glob, Grep and add only what a step needs.',
+  },
+  'agent-tools-ignored': {
+    category: 'security', section: 'privileges', title: 'Subagent tool list under a key Claude Code ignores',
+    why: 'Claude Code reads a subagent\'s tool list only from `tools:` and ignores fields it does not know. A list under `allowedTools:` or `allowed-tools:` restricts nothing, so the subagent inherits every tool of the session, whatever the author meant to allow.',
+    fix: 'Rename the key to `tools:` and keep the list.',
+  },
+  'model-invocable-preapproved': {
+    category: 'security', section: 'privileges', title: 'Model can start a skill with a pre-approved writer or shell',
+    why: 'The model may start this skill without being asked, and its `allowed-tools` lets either file edits or any shell command run without a prompt. Often that is what the skill is for (a rewriter that edits, a checker that runs commands), so it is a note: check that the text the skill reads cannot decide what it runs.',
+    fix: 'Scope the shell rule to the commands the skill needs (`Bash(npm test)`), or add `disable-model-invocation: true` if only a person should start it.',
   },
   'model-invocable-writer': {
     category: 'security', section: 'privileges', title: 'Model can invoke a writing skill on its own',
@@ -55,6 +66,16 @@ export const RULES: Record<string, RuleInfo> = {
     category: 'privileges', title: 'Unknown tool name',
     why: 'A name the harness does not know grants nothing; the capability the author wanted is silently missing.',
     fix: 'Correct the spelling against `saut tools` (builtins are case-sensitive, MCP tools are `mcp__server__tool`), or remove the entry.',
+  },
+  'tool-typo': {
+    category: 'privileges', title: 'Tool name looks like a typo',
+    why: 'A name one or two letters away from a real tool names no tool: the step that needs it runs without it, or stops to ask.',
+    fix: 'Correct the spelling (tool names are case-sensitive).',
+  },
+  'invisible-characters': {
+    category: 'security', section: 'safety', title: 'Invisible or bidirectional characters',
+    why: 'Bidirectional overrides and zero-width characters can show a reviewer different text from what the model reads.',
+    fix: 'Remove the characters. If the text needs right-to-left script, write it without override characters.',
   },
   'legacy-tool': {
     category: 'privileges', title: 'Legacy tool name',
@@ -124,7 +145,7 @@ export const RULES: Record<string, RuleInfo> = {
     fix: 'Replace it with ordinary code; if a pattern must be evaluated, pass it as data.',
   },
   'exec-background': {
-    category: 'hygiene', section: 'agent-workspace', title: 'Hook starts a background process',
+    category: 'hygiene', signal: true, section: 'agent-workspace', title: 'Hook starts a background process',
     why: 'A detached process outlives the hook: it keeps running after the agent has moved on, unseen, and is not bound by the hook timeout.',
     fix: 'Do the work inside the hook within its timeout, or document the background process and how to stop it.',
   },
@@ -302,7 +323,7 @@ export const RULES: Record<string, RuleInfo> = {
     fix: 'Use a role the pack catalog defines (`catalog/mcp.json`), or remove it.',
   },
   'taut-mcp-role-unused': {
-    category: 'taut', title: 'Declared MCP role never used',
+    category: 'taut', signal: true, title: 'Declared MCP role never used',
     why: 'The body never calls the role\'s tools; the declaration documents a dependency that is not there (or is delegated to an agent).',
     fix: 'Remove the role, or keep it if an agent the skill spawns uses it.',
   },
@@ -367,6 +388,15 @@ export function docFor(code: string): string {
 export function explain(ds: Diagnostic[]): Diagnostic[] {
   return ds.map((x) => {
     const info = ruleInfo(x.code);
-    return info ? { ...x, category: info.category, title: info.title, why: info.why, fix: info.fix, doc: docFor(x.code), ...(info.heuristic ? { heuristic: true } : {}) } : x;
+    // a heuristic rule yields signals unless the finding itself says it is a fact (signal: false)
+    const signal = x.signal ?? !!(info?.signal ?? info?.heuristic);
+    return info ? { ...x, category: info.category, title: info.title, why: info.why, fix: info.fix, doc: docFor(x.code), ...(info.heuristic || signal ? { heuristic: true } : {}), ...(signal ? { signal: true, severity: x.severity === 'high' ? 'medium' : x.severity } : {}) } : x;
   });
 }
+
+// What the totals, the per-harness counts and the verdict count: facts on live files, not suppressed.
+export const counted = (x: { suppressed?: unknown; signal?: boolean; live?: boolean; loaded?: boolean; observation?: boolean; note?: boolean }) => !x.suppressed && !x.signal && !x.observation && !x.note && x.live !== false && x.loaded !== false;
+
+// Files no harness loads for the repository's users: tests, fixtures, examples, samples, demos.
+const NOT_LIVE = /(?:^|\/)(?:tests?|__tests__|test-?fixtures|fixtures?|testdata|examples?|samples?|sample-apps?|demos?|e2e)\//i;
+export const isLivePath = (rel: string) => !NOT_LIVE.test(rel);

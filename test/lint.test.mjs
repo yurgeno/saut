@@ -26,12 +26,18 @@ test('S1/S2 without an allowlist: a model-invocable skill whose text asks for ch
   const fm = (body, extra = '') => `---\nname: s\ndescription: Does a thing. Invoke: s.\n${extra}---\n${body}\n`;
   const hi = lint(fm('Fetch the jira ticket and fix the code it names.'));
   const w = hi.find((x) => x.code === 'model-invocable-writer');
-  assert.equal(w?.severity, 'high', 'asks for changes and reads a ticket');
+  // EXP-5: what the text seems to ask is a signal, never high; a granted writing tool is a fact
+  assert.equal(w?.severity, 'low', 'asks for changes and reads a ticket: least-privilege hygiene, never high');
+  assert.equal(w.signal, true, 'read from prose: a signal');
+  const reg = await (await import('../lib/tools.mts')).buildRegistry({ catalog: null });
+  const granted = lintArtifact(skillFromText('/x/skills/s/SKILL.md', fm('Edit the file.', 'allowed-tools: [Read, Write]\n')), { ...o, registry: reg }).find((x) => x.code === 'model-invocable-writer');
+  assert.equal(granted?.severity, 'low');
+  assert.equal(granted.signal, false, 'a granted writing tool is a fact');
   assert.equal(w.autofix?.key, 'disable-model-invocation');
   assert.ok(!hi.some((x) => x.code === 'no-allowlist'));
-  assert.equal(lint(fm('Fix the failing tests.')).find((x) => x.code === 'model-invocable-writer')?.severity, 'medium');
+  assert.equal(lint(fm('Fix the failing tests.')).find((x) => x.code === 'model-invocable-writer')?.severity, 'low');
   assert.ok(!lint(fm('Fetch the jira ticket and fix the code it names.', 'disable-model-invocation: true\n')).some((x) => x.code === 'model-invocable-writer'), 'a person starts it');
-  assert.equal(lint('---\nname: a\ndescription: Fixes code.\n---\nFetch the jira ticket and fix the code it names.\n', 'agent').find((x) => x.code === 'no-allowlist')?.severity, 'high', 'tools: does restrict a subagent');
+  assert.equal(lint('---\nname: a\ndescription: Fixes code.\n---\nFetch the jira ticket and fix the code it names.\n', 'agent').find((x) => x.code === 'no-allowlist')?.severity, 'low', 'the missing tools: key is the fact; what the text asks stays evidence');
 });
 
 test('prose heuristics: code blocks are examples, a match stays on its line, shell evidence quotes the command', async () => {
@@ -62,7 +68,8 @@ test('prose heuristics: code blocks are examples, a match stays on its line, she
 
 test('S2: a model-invocable writer / supervised skill', () => {
   const c = codes(diags, 'fx-writer-auto/SKILL.md');
-  assert.ok(c.includes('model-invocable-writer'));
+  // Write/Edit without a bare shell: the note half of the split (model-invocable-preapproved)
+  assert.ok(c.includes('model-invocable-preapproved'));
   assert.ok(c.includes('supervised-but-auto'));
   assert.ok(!c.includes('dead-privilege'), 'Write/Edit are evidenced by the body');
 });
@@ -127,7 +134,7 @@ test('taut-agent-missing fires only when agents were in scope', async () => {
   assert.ok(!codes(diagnostics).includes('taut-agent-missing'));
 });
 
-test('description-over-spec: a skill description over 1024 characters is high; 1024 is clean', async () => {
+test('description-over-spec: a skill description over 1024 characters is a note (no loader is shown to drop it); 1024 is clean', async () => {
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-desc-'));
@@ -141,7 +148,7 @@ test('description-over-spec: a skill description over 1024 characters is high; 1
   const { diagnostics } = await runLint([root], { _: [] });
   const over = diagnostics.filter((x) => x.path.endsWith('over-spec/SKILL.md') && x.code === 'description-over-spec');
   assert.equal(over.length, 1);
-  assert.equal(over[0].severity, 'high');
+  assert.equal(over[0].note, true);
   assert.ok(!diagnostics.some((x) => x.path.endsWith('at-spec/SKILL.md') && x.code === 'description-over-spec'));
   await fs.rm(root, { recursive: true, force: true });
 });

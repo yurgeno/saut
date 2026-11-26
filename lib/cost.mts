@@ -102,7 +102,10 @@ export async function costOf(
     }
   }
   for (const f of await referencedFiles(a)) {
-    const text = await readText(f);
+    // a referenced file that cannot be read (too large, unreadable, not fetched yet in a browser
+    // scan) costs what is unknown: left out, never a reason to stop the whole report
+    let text: string;
+    try { text = await readText(f); } catch { continue; }
     transitive.push({ name: path.relative(a.kind === 'skill' ? a.dir : path.dirname(a.path), f), tokens: await count(text) });
   }
   return {

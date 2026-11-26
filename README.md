@@ -54,14 +54,15 @@ descriptions paid in every session. Every one of those is now a rule
 (see [docs/RULES.md](docs/RULES.md)), and every rule cites its precedent.
 
 The output scanners do not give you is the **matrix**: for one artifact, on each harness, is the
-declared allowlist a restriction, a pre-approval grant, informational prose, or dropped?
+declared allowlist a restriction, a pre-approval grant, informational prose, or dropped? The
+example is `saut lint --observations`: the signals below are observations, shown on request.
 
 ```
-skill workspace-check skills/workspace-check/SKILL.md — 9 findings
-  high   readonly-not-enforced [claude-code] — on Claude Code `allowed-tools` only PRE-APPROVES; …
-  high   model-invocable-writer:2 — model may invoke this skill on its own … and it can mutate (Bash)
-  medium readonly-not-enforced [codex,copilot,cursor,opencode] — the tool allowlist is informational …
-  medium bash-unscoped-readonly:5 — claims read-only but grants bare `Bash` — narrow it …
+skill workspace-check skills/workspace-check/SKILL.md — 4 findings
+  low    model-invocable-writer:2 — model may invoke this skill on its own … and it can mutate (Bash)
+  signal readonly-not-enforced [claude-code] — on Claude Code `allowed-tools` only PRE-APPROVES; …
+  signal readonly-not-enforced [codex,copilot,cursor,opencode] — the tool allowlist is informational …
+  signal bash-unscoped-readonly:5 — claims read-only but grants bare `Bash` — narrow it …
   enforcement claude-code=grant · codex=prose · copilot=prose · cursor=prose · opencode=prose
 ```
 
@@ -84,13 +85,15 @@ saut lint agents/dev-reviewer.md         # one agent
 saut lint . --harness claude-code,codex  # judge for a subset of harnesses
 saut lint . --scan                       # + an installed content scanner (rented, not bundled)
 saut lint . --json | --sarif             # CI / IDE
-saut lint . --strict                     # exit 1 on medium findings too
+saut lint . --observations               # also what older rules infer from wording or code (never counted)
+saut lint . --strict                     # without a loading model: exit 1 on medium findings too
 saut lint . --fix                        # the mechanical fixes as a diff (--write applies the safe ones)
                                          # a finding that does not apply: suppress it with a reason in saut.json
 saut lint https://github.com/o/r          # a remote repository: one commit, fetched read-only
 saut lint https://github.com/o/r/tree/main/skills/review   # a browse URL: ref + path
 saut lint 'git@gitlab.example.com:g/r.git#v1.2:skills'     # <url>#<ref>:<path>
 
+saut inventory .                         # which harness loads which file, when, and by what chain (JSON)
 saut report https://github.com/o/r       # one complete report (Markdown) for a dir or URL
 saut report https://github.com/o/r --view codex             # the same scan, read for Codex
 saut report https://github.com/o/r --out report.html       # self-contained HTML (or .json / --format)
@@ -119,8 +122,37 @@ and the code those hooks and plugins run. SAUT follows that code from script to 
 it without executing it.
 Where each harness looks is data in `lib/workspace.json`. `--no-workspace` skips it.
 
-**Severity follows evidence, and copies count once.** A skill the model may start on its own is
-medium when its text asks to change files, and high when it also reads untrusted input. A skill
+**The loading model.** For Claude Code and Codex, SAUT works out which files of the repository
+the harness loads when started at its root with nothing installed: in every session, when the
+agent works in a subfolder, when a skill or agent that names a file is used, or once someone
+installs a plugin the repository provides. Who must agree first is part of it (folder trust,
+hook review, `claude -p` and `codex exec`). `saut report` opens with this inventory, followed by
+the agent files SAUT found that the harness does not load from here, such as agents written for
+another harness or a `skills/` folder no plugin declares. A finding in such a file is shown apart
+and not counted in totals or the exit code: it applies once someone installs or copies the file.
+`--no-loading` counts every finding as before, for example to check a skill pack before it is
+published. A skill directory as the target is checked as that skill. Other harnesses are not
+evaluated yet: the report says so, and their findings are not checked against what they load.
+`saut inventory <dir>` prints the model as JSON.
+
+**Facts with a passport, observations apart.** With the loading model, findings come from rules
+that each state one checkable claim, the evidence it rests on (a value read off a file, or a path a
+hook or a manifest names literally), the harnesses where it holds and its source in the loader
+tables. A rule reads only the values SAUT extracted from the files, never raw prose or a script's
+code. Severity stops at medium until a rule is measured on repositories its authors have not seen,
+so a medium fact fails the run. What the older rules infer from wording or code, secrets included
+(use a content scanner, `--scan`), and claims that a name does not exist are observations:
+never counted, never in `saut report`, shown by `saut lint --observations`. A fact that is true
+but often intended (a body over 500 lines, a heavy instruction file, a skill only another skill
+starts) is a **note**: listed in the lint and the report, never counted, never a failed run. The
+table of rules is at the top of [docs/RULES.md](docs/RULES.md).
+
+**Facts count, signals are shown apart, and copies count once.** A fact is read off a file (a key,
+a value, a size, a command a hook runs); a signal is inferred from wording or code patterns and is
+listed with the line it rests on, never as high and never in the totals or the exit code. Findings
+in tests, fixtures and examples, and in files no evaluated harness loads, are shown apart too. A skill the model may start on its own is a
+low fact when its tool list pre-approves a writing tool, and a signal when only its text asks
+for changes. A skill
 without `allowed-tools` is not a finding by itself: the list restricts no skill on any harness, so
 such a skill runs with the session's permissions. The same skill in several harness folders, or one instruction text saved for
 several harnesses, is reported once with its copies listed. See [docs/RULES.md](docs/RULES.md).
@@ -143,8 +175,9 @@ to the repository root.
 explicit. Without a catalog, MCP names are not judged. `--live` spawns each server and asks it
 for `tools/list` (values of environment variables never leave your machine).
 
-**Exit codes:** `0` clean / within budget / bench passed · `1` findings (high; medium under
-`--strict`), over budget, or a bench failure · `2` usage error.
+**Exit codes:** `0` clean / within budget / bench passed · `1` findings (with a loading model: a medium
+or high fact; without one: high facts, medium under `--strict`; signals and observations never fail a
+run), over budget, or a bench failure · `2` usage error.
 
 ## What "cost" means
 

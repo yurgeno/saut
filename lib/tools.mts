@@ -49,7 +49,11 @@ export async function readCatalog(file: string): Promise<{ servers: ToolCatalogS
   const servers: ToolCatalogServer[] = Object.entries(raw).map(([id, s]) => {
     if (typeof s !== 'object' || s === null) return fail(`${file}: server "${id}" must be an object`);
     if (s.tools !== undefined && !Array.isArray(s.tools)) return fail(`${file}: server "${id}": "tools" must be an array of tool names`);
-    if (s.env !== undefined && !Array.isArray(s.env)) return fail(`${file}: server "${id}": "env" must be an array of variable NAMES`);
+    // a harness .mcp.json writes env as an object of NAME → value; a TAUT catalog as a list of names
+    if (s.env !== undefined && !Array.isArray(s.env)) {
+      if (typeof s.env === 'object' && s.env !== null) s.env = Object.keys(s.env);
+      else return fail(`${file}: server "${id}": "env" must be an array of variable NAMES`);
+    }
     return {
       serverKey: typeof s.serverKey === 'string' ? s.serverKey : id,
       role: typeof s.role === 'string' ? s.role : undefined,

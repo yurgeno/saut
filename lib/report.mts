@@ -7,7 +7,7 @@ import path from 'node:path';
 import { runCost, runLint, VERSION, type Opts } from './commands.mts';
 import { guidanceStatus } from './guidance.mts';
 import { asksForChanges, matrix, readsOutsideContent } from './lint.mts';
-import { ruleInfo } from './rules.mts';
+import { counted, ruleInfo } from './rules.mts';
 import { active } from './suppress.mts';
 import type { Diagnostic } from './types.mts';
 import { rel as relShown, shownText } from './util.mts';
@@ -15,6 +15,7 @@ import { rel as relShown, shownText } from './util.mts';
 const rel = (p: string) => relShown(p).replace(/^.*?@[0-9a-f]{12}\//, '');
 import { liveFindings, unitsOf, type Unit, type UnitFinding } from './copies.mts';
 import type { Surface } from './workspace.mts';
+import { gateOf, WHEN_ORDER } from './gate.mts';
 
 // "security" counts what the Studio counts (security rules + a content scanner); the at-a-glance
 // table adds the privilege rules that make an injection dangerous, as the Studio's card does
@@ -22,7 +23,13 @@ const isSecurity = (x: Diagnostic) => x.category === 'security' || x.category ==
 const atGlance = isSecurity;
 const SEV = ['high', 'medium', 'low', 'info'] as const;
 
-export interface ReportFinding { code: string; category: string | null; title: string | null; severity: string; line: number | null; harness: string | null; message: string; fix: string | null; why: string | null; doc: string | null; heuristic: boolean; guidance: { class: string; verifiedAt: string; sources: string[] } | null; autofix: string | null; suppressed: string | null; file: string | null; in: string[] | null; evidence: { says: string; found: boolean; line: number | null; quote: string | null }[] | null }
+export interface ReportFinding { code: string; category: string | null; title: string | null; severity: string; line: number | null; harness: string | null; message: string; fix: string | null; why: string | null; doc: string | null; heuristic: boolean; guidance: { class: string; verifiedAt: string; sources: string[] } | null; autofix: string | null; suppressed: string | null; file: string | null; in: string[] | null; evidence: { says: string; found: boolean; line: number | null; quote: string | null }[] | null;
+  // signal: inferred from prose or patterns, worth a look, not counted; live: false = a test, fixture, example or demo file
+  signal: boolean; live: boolean;
+  // loaded: false = no evaluated harness loads the file from this repository (shown apart, not counted)
+  loaded: boolean; loads: { harness: string; when: string }[] | null;
+  // note: a fact that is true but often intended (a length over a soft limit, a heavy instruction file): shown, not counted
+  note: boolean }
 export interface ReportArtifact { kind: string; name: string; label: string; path: string; copies: string[]; identical: boolean; description: string; counts: Record<string, number>; enforcement: { harness: string; allowlist: string }[]; cost: { alwaysOnTokens: number; invokeTokens: number; transitiveTokens: number; over: string[] } | null; findings: ReportFinding[];
   // its tool list (present: false = none, so it runs with the session's permissions), whether the
   // model may start it, whether its text asks for changes, whether it reads outside content
@@ -31,7 +38,10 @@ export interface ReportArtifact { kind: string; name: string; label: string; pat
 export interface Capability { label: string; value: string; tone: 'risk' | 'caution' | 'ok' }
 // The report for one harness: the findings that apply there (a finding with `harness` applies only
 // to those), without the artifacts it does not load. One scan, filtered: never a separate lint.
-export interface ReportView { harness: string; title: string; skillAllowlist: string; agentAllowlist: string; counts: { high: number; medium: number; low: number; info: number }; artifacts: number; notLoaded: string[]; alwaysOnTokens: number; invokeTokens: number; capabilities: Capability[] }
+export interface ReportView { harness: string; title: string; skillAllowlist: string; agentAllowlist: string;
+  // evaluated: SAUT has a loading model for this harness; false = its findings are not checked against what it loads
+  evaluated: boolean;
+  counts: { high: number; medium: number; low: number; info: number; signals: number; notes: number; notLive: number; notLoaded: number }; artifacts: number; notLoaded: string[]; alwaysOnTokens: number; invokeTokens: number; capabilities: Capability[] }
 export interface ReportWorkspaceUnit { kind: string; label: string; paths: string[]; identical: boolean; counts: Record<string, number>; findings: ReportFinding[] }
 export interface ReportWorkspace {
   files: number; byKind: Record<string, number>;
@@ -41,6 +51,15 @@ export interface ReportWorkspace {
   code: { path: string; runBy: string[]; via: string[]; can: string[] }[];
   units: ReportWorkspaceUnit[];      // with findings only
 }
+// What each evaluated harness loads from the repository (lib/loading.mts), started at its root with
+// nothing installed. `byPath` maps a path as the report shows it to its loads, for the views.
+export interface InventoryItem { file: string; kind: string; when: string; via: string; gate: string | null }
+export interface ReportInventory {
+  harnesses: string[]; notEvaluated: string[];
+  items: Record<string, InventoryItem[]>;
+  notLoaded: Record<string, string[]>;   // agent files SAUT found that the harness does not load
+  byPath: Record<string, { harness: string; when: string }[]>;
+}
 export interface Report {
   tool: { name: 'saut'; version: string };
   generatedAt: string;
@@ -49,8 +68,10 @@ export interface Report {
   guidance: { verifiedAt: string; stale: boolean };
   taut: { deployment: string | null } | null;
   notes: string[];
-  totals: { artifacts: number; files: number; skills: number; agents: number; workspaceFiles: number; high: number; medium: number; low: number; info: number; security: number; fixable: number; suppressed: number; repeated: number; guidanceA: number; guidanceB: number; guidanceD: number; alwaysOnTokens: number; instructionTokens: number; invokeTokens: number };
+  totals: { artifacts: number; files: number; skills: number; agents: number; workspaceFiles: number; high: number; medium: number; low: number; info: number; signals: number; notes: number; notLive: number; notLoaded: number; security: number; fixable: number; suppressed: number; repeated: number; guidanceA: number; guidanceB: number; guidanceD: number; alwaysOnTokens: number; instructionTokens: number; invokeTokens: number };
   security: { code: string; title: string; severity: string; groups: { severity: string; artifacts: string[] }[]; artifacts: string[] }[];
+  inventory: ReportInventory | null;
+  loadingNote: string | null;
   views: ReportView[];
   artifacts: ReportArtifact[];
   workspace: ReportWorkspace;
@@ -66,11 +87,13 @@ const finding = (x: Diagnostic, u?: Unit, f?: { paths: string[] }): ReportFindin
   file: u && x.path !== u.paths[0] ? rel(x.path) : null,
   in: u && f && u.paths.length > 1 && f.paths.length < u.paths.length ? f.paths.map(rel) : null,
   evidence: x.evidence ? x.evidence.map((e) => ({ says: e.says, found: e.found, line: e.line ?? null, quote: e.quote ? shownText(e.quote) : null })) : null,
+  signal: !!x.signal, live: x.live !== false, loaded: x.loaded !== false, loads: x.loads ?? null, note: !!x.note,
 });
+const countedRf = (f: ReportFinding) => !f.suppressed && !f.signal && !f.note && f.live && f.loaded;
 // "why this severity", one line per fact: + found (line N: "quote"), − looked for and absent
 const evidenceLine = (e: NonNullable<ReportFinding['evidence']>[number]) => `${e.found ? '+' : '−'} ${e.says}${e.line ? ` — line ${e.line}` : ''}${e.quote ? `: “${e.quote}”` : ''}`;
 const countsOf = (fs: UnitFinding[]) => {
-  const on = fs.filter((f) => !f.d.suppressed).map((f) => f.d);
+  const on = fs.filter((f) => counted(f.d)).map((f) => f.d);
   return Object.fromEntries([...SEV.map((s) => [s, on.filter((x) => x.severity === s).length]), ['security', on.filter(isSecurity).length], ['suppressed', fs.length - on.length]]);
 };
 const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -130,14 +153,46 @@ export function workspaceSection(surfaces: Surface[], units: Unit[], relp: (p: s
   };
 }
 
+// The workspace lists narrowed to the files one harness loads (instructions, hooks, MCP, code).
+function onlyLoaded(w: ReportWorkspace, loads: (p: string) => boolean): ReportWorkspace {
+  return { ...w,
+    instructions: w.instructions.map((i) => ({ ...i, paths: i.paths.filter(loads) })).filter((i) => i.paths.length),
+    hooks: w.hooks.filter((k) => loads(k.file)), mcp: w.mcp.filter((m) => loads(m.file)), code: w.code.filter((c) => loads(c.path)) };
+}
+
+// The inventory from the loading model: per evaluated harness every file it loads, and the agent
+// files SAUT found (skills, agents, workspace files) that it does not load from this repository.
+async function inventoryOf(lint: Awaited<ReturnType<typeof runLint>>, relp: (p: string) => string): Promise<ReportInventory | null> {
+  const g = lint.loading;
+  if (!g) return null;
+  const items: Record<string, InventoryItem[]> = {}, notLoaded: Record<string, string[]> = {};
+  for (const h of g.evaluated) { items[h] = []; notLoaded[h] = []; }
+  for (const e of g.model.entries) for (const l of e.loads) if (items[l.harness])
+    items[l.harness].push({ file: e.file, kind: l.kind, when: l.when, via: l.via, gate: gateOf(l) });
+  for (const h of g.evaluated) items[h].sort((p, q) => WHEN_ORDER.indexOf(p.when as never) - WHEN_ORDER.indexOf(q.when as never) || p.file.localeCompare(q.file));
+  const byPath: ReportInventory['byPath'] = {};
+  const found = [...lint.artifacts.map((a) => a.path), ...lint.surfaces.map((s) => s.path)];
+  for (const abs of found) {
+    const r = await g.relOf(abs);
+    const loads = r === null ? [] : g.loadsOf(r).map((l) => ({ harness: l.harness, when: l.when }));
+    byPath[relp(abs)] = loads;
+    if (r !== null) for (const h of g.evaluated) if (!loads.some((l) => l.harness === h) && !notLoaded[h].includes(r)) notLoaded[h].push(r);
+  }
+  for (const h of g.evaluated) notLoaded[h].sort();
+  return { harnesses: g.evaluated, notEvaluated: g.notEvaluated, items, notLoaded, byPath };
+}
+
 export async function buildReport(targets: string[], opts: Opts): Promise<Report> {
-  const lint = await runLint(targets, opts);
+  const full = await runLint(targets, opts);
+  // the report shows facts only: observations (E3) stay in the CLI (saut lint --observations)
+  const lint = { ...full, diagnostics: full.diagnostics.filter((x) => !x.observation) };
   const { lines } = await runCost(targets, { ...opts, preloaded: { artifacts: lint.artifacts, harnesses: lint.harnesses, taut: lint.taut } });
   const root = path.resolve(lint.taut ? lint.taut.packRoot : targets[0] ?? '.');
   const { units, other } = unitsOf(lint.artifacts, lint.surfaces, lint.diagnostics, (p) => path.relative(root, p).split(path.sep).join('/') || path.basename(p));
   const live = active(lint.diagnostics);
   const uniq = liveFindings(units, other);
-  const sev = (s: string) => uniq.filter((x) => x.severity === s).length;
+  const facts = uniq.filter(counted);
+  const sev = (s: string) => facts.filter((x) => x.severity === s).length;
   const g = (c: string) => uniq.filter((x) => x.guidance?.class === c).length;
   const byPath = new Map(lint.artifacts.map((a) => [a.path, a]));
 
@@ -159,18 +214,24 @@ export async function buildReport(targets: string[], opts: Opts): Promise<Report
 
   const workspace = workspaceSection(lint.surfaces, units, rel);
   const otherFindings = other.map((x) => finding(x));
+  const inventory = await inventoryOf(lint, rel);
+  const loadsAt = (p: string) => inventory?.byPath[p] ?? [];
   const views: ReportView[] = lint.harnesses.map((h) => {
+    const evaluated = !!inventory?.harnesses.includes(h.id);
     const applies = (f: ReportFinding) => !f.suppressed && (!f.harness || f.harness.split(',').includes(h.id));
-    const notLoaded = artifacts.filter((a) => a.enforcement.find((e) => e.harness === h.id)?.allowlist === 'n/a');
+    // an evaluated harness: what its loader reaches; any other: what its file format allows
+    const notLoaded = evaluated ? artifacts.filter((a) => !loadsAt(a.path).some((l) => l.harness === h.id))
+      : artifacts.filter((a) => a.enforcement.find((e) => e.harness === h.id)?.allowlist === 'n/a');
     const loaded = artifacts.filter((a) => !notLoaded.includes(a));
+    const ws = evaluated ? onlyLoaded(workspace, (p) => loadsAt(p).some((l) => l.harness === h.id)) : workspace;
     const fs = [...loaded.flatMap((a) => a.findings), ...workspace.units.flatMap((u) => u.findings), ...otherFindings].filter(applies);
-    const k = (s: string) => fs.filter((f) => f.severity === s).length;
+    const k = (s: string) => fs.filter((f) => countedRf(f) && f.severity === s).length;
     return {
-      harness: h.id, title: h.title, skillAllowlist: h.toolAllowlist, agentAllowlist: h.agentAllowlist,
-      counts: { high: k('high'), medium: k('medium'), low: k('low'), info: k('info') },
-      capabilities: capabilitiesFor(h, loaded, workspace),
+      harness: h.id, title: h.title, skillAllowlist: h.toolAllowlist, agentAllowlist: h.agentAllowlist, evaluated,
+      counts: { high: k('high'), medium: k('medium'), low: k('low'), info: k('info'), signals: fs.filter((f) => f.signal && f.live && f.loaded).length, notes: fs.filter((f) => f.note && f.live && f.loaded).length, notLive: fs.filter((f) => !f.live && f.loaded).length, notLoaded: [...artifacts.flatMap((a) => a.findings), ...workspace.units.flatMap((u) => u.findings)].filter((f) => applies(f) && !f.loaded && !f.signal && !f.note).length },
+      capabilities: capabilitiesFor(h, loaded, ws),
       artifacts: loaded.length, notLoaded: notLoaded.map((a) => a.label),
-      alwaysOnTokens: loaded.reduce((n, a) => n + (a.cost?.alwaysOnTokens ?? 0), 0) + workspace.instructions.reduce((n, i) => n + (i.tokens ?? 0), 0),
+      alwaysOnTokens: loaded.reduce((n, a) => n + (a.cost?.alwaysOnTokens ?? 0), 0) + ws.instructions.reduce((n, i) => n + (i.tokens ?? 0), 0),
       invokeTokens: loaded.reduce((n, a) => n + (a.cost?.invokeTokens ?? 0), 0),
     };
   });
@@ -178,7 +239,7 @@ export async function buildReport(targets: string[], opts: Opts): Promise<Report
   const sec = new Map<string, { code: string; title: string; bySeverity: Map<string, Set<string>> }>();
   for (const u of units) for (const f of u.findings) {
     const x = f.d;
-    if (x.suppressed || !atGlance(x)) continue;
+    if (!counted(x) || !atGlance(x)) continue;
     // one line per rule, its artifacts split by severity — the worst case never speaks for all
     const e = sec.get(x.code) ?? { code: x.code, title: x.title ?? x.code, bySeverity: new Map<string, Set<string>>() };
     if (!e.bySeverity.has(x.severity)) e.bySeverity.set(x.severity, new Set());
@@ -190,7 +251,7 @@ export async function buildReport(targets: string[], opts: Opts): Promise<Report
   const st = guidanceStatus(lint.harnesses);
   const high = sev('high'), medium = sev('medium');
   const found = lint.artifacts.length + lint.surfaces.length;
-  const exit = !found ? 1 : high || (opts.strict && medium) ? 1 : 0;
+  const exit = !found ? 1 : high || ((opts.strict || !!lint.loading) && medium) ? 1 : 0;
   const instructionTokens = workspace.instructions.reduce((n, i) => n + (i.tokens ?? 0), 0);
   const skillsAlwaysOn = artifacts.reduce((n, a) => n + (a.cost?.alwaysOnTokens ?? 0), 0);
   return {
@@ -204,7 +265,7 @@ export async function buildReport(targets: string[], opts: Opts): Promise<Report
     notes: [lint.note, lint.scanNote, lint.ignored.length ? `ignored (not a skill, agent, workspace file or directory): ${lint.ignored.map(rel).join(', ')}` : null].filter((n): n is string => !!n).map(shownText),
     totals: {
       artifacts: artifacts.length, files: lint.artifacts.length, skills: artifacts.filter((a) => a.kind === 'skill').length, agents: artifacts.filter((a) => a.kind === 'agent').length, workspaceFiles: lint.surfaces.length,
-      high, medium, low: sev('low'), info: sev('info'), security: uniq.filter(isSecurity).length,
+      high, medium, low: sev('low'), info: sev('info'), signals: uniq.filter((x) => x.signal && x.live !== false && x.loaded !== false).length, notes: uniq.filter((x) => x.note && x.live !== false && x.loaded !== false).length, notLive: uniq.filter((x) => x.live === false && x.loaded !== false).length, notLoaded: uniq.filter((x) => x.loaded === false && !x.signal && !x.note).length, security: facts.filter(isSecurity).length,
       fixable: uniq.filter((x) => x.autofix).length, suppressed: lint.diagnostics.length - live.length, repeated: live.length - uniq.length,
       guidanceA: g('A'), guidanceB: g('B'), guidanceD: g('D'),
       alwaysOnTokens: skillsAlwaysOn + instructionTokens, instructionTokens,
@@ -214,13 +275,15 @@ export async function buildReport(targets: string[], opts: Opts): Promise<Report
       const groups = [...e.bySeverity].sort((p, q) => SEV.indexOf(p[0] as typeof SEV[number]) - SEV.indexOf(q[0] as typeof SEV[number])).map(([severity, s]) => ({ severity, artifacts: [...s].sort() }));
       return { code: e.code, title: e.title, severity: groups[0].severity, groups, artifacts: groups.flatMap((g) => g.artifacts) };
     }).sort((p, q) => SEV.indexOf(p.severity as typeof SEV[number]) - SEV.indexOf(q.severity as typeof SEV[number]) || q.groups[0].artifacts.length - p.groups[0].artifacts.length || p.code.localeCompare(q.code)),
+    inventory,
+    loadingNote: lint.loadingNote ? shownText(lint.loadingNote) : null,
     views,
     artifacts,
     workspace,
     other: other.map((x) => ({ ...finding(x), message: `${rel(x.path)}${x.line ? `:${x.line}` : ''} — ${shownText(x.message)}` })),
     verdict: {
       exit,
-      reason: !found ? 'no skills, agents or agent workspace files found' : high ? `${high} high finding(s)` : opts.strict && medium ? `${medium} medium finding(s) (--strict)` : 'no high findings',
+      reason: !found ? 'no skills, agents or agent workspace files found' : high ? `${high} high finding(s)` : (opts.strict || lint.loading) && medium ? `${medium} medium finding(s)${lint.loading ? '' : ' (--strict)'}` : lint.loading ? 'no medium or high facts' : 'no high findings',
     },
   };
 }
@@ -260,6 +323,58 @@ function linker(r: Report): (file: string, line?: number | null) => string | nul
   return base ? (file, line) => base + file.split('/').map(encodeURIComponent).join('/') + (line ? `#L${line}` : '') : () => null;
 }
 
+const KIND_LABEL: Record<string, string> = {
+  instructions: 'Instructions', rule: 'Rules', settings: 'Settings', mcp: 'MCP servers', hooks: 'Hooks', 'hook-script': 'Scripts that hooks run',
+  skill: 'Skills', agent: 'Subagents', command: 'Commands', workflow: 'Workflows', manifest: 'Plugin manifests', marketplace: 'Marketplaces',
+};
+const KIND_ORDER = ['instructions', 'rule', 'settings', 'hooks', 'hook-script', 'mcp', 'skill', 'agent', 'command', 'workflow', 'marketplace', 'manifest'];
+const LIST_MAX = 12;
+
+// The main block of the report: what the harness loads from this repository, by when it loads,
+// then the agent files SAUT found that it does not load. Who must agree first (trust, review) is
+// said next to the kinds it applies to.
+function inventoryMarkdown(out: string[], inv: ReportInventory, view: ReportView, fileRef: (file: string, line: number | null) => string) {
+  const items = inv.items[view.harness] ?? [];
+  const t = view.title;
+  out.push('', `## What ${t} loads from this repository`, '', `Started at the repository root, with nothing installed. Read from the files, nothing was run.`);
+  const shown = (list: InventoryItem[]) => {
+    const files = list.map((x) => fileRef(x.file, null));
+    return files.length > LIST_MAX ? `${files.slice(0, LIST_MAX).join(', ')} and ${list.length - LIST_MAX} more` : files.join(', ');
+  };
+  const byKind = (list: InventoryItem[]) => {
+    for (const k of [...KIND_ORDER, ...new Set(list.map((x) => x.kind))].filter((k, i, a) => a.indexOf(k) === i)) {
+      const of = list.filter((x) => x.kind === k);
+      if (!of.length) continue;
+      const gates = [...new Set(of.map((x) => x.gate).filter((g): g is string => !!g))];
+      out.push(`- ${KIND_LABEL[k] ?? k} (${of.length}): ${shown(of)}${gates.length ? `. ${gates.join(' ')}` : ''}`);
+    }
+  };
+  const when = (w: string) => items.filter((x) => x.when === w);
+  const sections: [string, string][] = [
+    ['start', 'In every session'],
+    ['on-touch', 'When the agent works in a subfolder'],
+    ['on-invoke', 'When a skill, subagent or style that names it is used'],
+    ['on-install', 'After someone installs a plugin this repository provides'],
+  ];
+  let any = false;
+  for (const [w, title] of sections) {
+    const list = when(w);
+    if (!list.length) continue;
+    any = true;
+    out.push('', `**${title}:**`, '');
+    byKind(list);
+  }
+  const support = when('support').length;
+  if (support) out.push('', `${plural(support, 'more file sits', 'more files sit')} inside loaded skills (scripts, references). ${t} does not load them on its own; a skill may read or run them.`);
+  if (!any) out.push('', `**Nothing.** ${t} loads no file of this repository when started at its root.`);
+  const missed = inv.notLoaded[view.harness] ?? [];
+  if (missed.length) {
+    out.push('', `**Found, not loaded by ${t}:** ${plural(missed.length, 'agent file')} that ${t} does not load from here, such as files written for another harness or a skills folder no plugin declares.`, '');
+    const files = missed.map((f) => fileRef(f, null));
+    out.push(`- ${files.length > LIST_MAX ? `${files.slice(0, LIST_MAX).join(', ')} and ${missed.length - LIST_MAX} more` : files.join(', ')}`);
+  }
+}
+
 export function defaultView(r: Report): string {
   return r.views.find((v) => v.harness === 'claude-code')?.harness ?? r.views[0]?.harness ?? '';
 }
@@ -287,25 +402,42 @@ export function toMarkdown(r: Report, viewId: string = defaultView(r)): string {
   } else out.push(`Folder \`${name}\`, scanned on ${when} with SAUT ${r.tool.version}.`);
   const checked = view ? view.artifacts + r.totals.workspaceFiles : r.totals.files + r.totals.workspaceFiles;
   out.push(`Harness: **${view?.title ?? 'none'}**. ${plural(checked, 'agent file')} checked.`);
-  if (view?.notLoaded.length) out.push(`${view.title} does not load ${view.notLoaded.map((n) => `\`${n}\``).join(', ')}, so ${view.notLoaded.length === 1 ? 'its findings and cost are' : 'their findings and cost are'} left out.`);
+  const evaluated = !!view?.evaluated && !!r.inventory;
+  const titleOf = (h: string) => r.views.find((v) => v.harness === h)?.title ?? h;
+  if (view?.notLoaded.length && !evaluated) out.push(`${view.title} does not load ${view.notLoaded.map((n) => `\`${n}\``).join(', ')}, so ${view.notLoaded.length === 1 ? 'its findings and cost are' : 'their findings and cost are'} left out.`);
   for (const n of r.notes) out.push('', `*${plain(n)}*`);
+  if (r.loadingNote) out.push('', `*${plain(r.loadingNote)}*`);
+  if (view && r.inventory && !view.evaluated) out.push('', `*SAUT has no loading model for ${view.title} yet, so it cannot say which of these files ${view.title} loads. The findings below are not checked against that. Claude Code and Codex are evaluated.*`);
+  if (view && evaluated) inventoryMarkdown(out, r.inventory!, view, fileRef);
 
   if (!view) { out.push('', 'No skills, subagents or agent workspace files were found.', ''); return out.join('\n'); }
   const inView = (f: ReportFinding) => !f.suppressed && (!f.harness || f.harness.split(',').includes(view.harness));
   const loaded = r.artifacts.filter((a) => !view.notLoaded.includes(a.label));
   type Item = { who: string; file: string; f: ReportFinding };
-  const items: Item[] = [
+  const all: Item[] = [
     ...loaded.flatMap((a) => a.findings.filter(inView).map((f) => ({ who: a.label, file: f.file ?? a.path, f }))),
     ...r.workspace.units.flatMap((u) => u.findings.filter(inView).map((f) => ({ who: u.paths[0], file: f.file ?? u.paths[0], f }))),
   ];
+  // facts on loaded, live files are what to fix; signals, test/example files and files no
+  // evaluated harness loads are listed apart
+  const items = all.filter((x) => !x.f.signal && !x.f.note && x.f.live && x.f.loaded);
+  const notes = all.filter((x) => x.f.note && x.f.live && x.f.loaded);
+  const signals = all.filter((x) => x.f.signal && x.f.live && x.f.loaded);
+  const notLive = all.filter((x) => !x.f.live && x.f.loaded);
+  const notLoadedF = [...r.artifacts.flatMap((a) => a.findings.filter(inView).map((f) => ({ who: a.label, file: f.file ?? a.path, f }))), ...r.workspace.units.flatMap((u) => u.findings.filter(inView).map((f) => ({ who: u.paths[0], file: f.file ?? u.paths[0], f })))]
+    .filter((x) => !x.f.loaded && !x.f.note);
 
   // ---- summary ----
   const c = view.counts;
   out.push('', '## Summary', '');
   const total = c.high + c.medium + c.low + c.info;
   out.push(total ? `**${countsText(c)}${c.info ? `, ${plural(c.info, 'note')}` : ''}.** ${c.high ? 'Fix the high findings first.' : c.medium ? 'No high findings.' : 'Only small suggestions.'}` : '**Nothing to fix.**');
+  if (notes.length) out.push('', `${plural(notes.length, 'note')}: true, but often intended or harmless (a length over a soft limit, a heavy instruction file), not counted above.`);
+  if (signals.length) out.push('', `${plural(signals.length, 'signal')} to look at: inferred from the text or the code, so they can be wrong, and not counted above.`);
+  if (notLive.length) out.push('', `${plural(notLive.length, 'finding')} in tests, fixtures or examples, not counted above.`);
+  if (notLoadedF.length) out.push('', `${plural(notLoadedF.length, 'finding')} in files that ${r.inventory!.harnesses.map(titleOf).join(' and ')} do not load from this repository, not counted above.`);
   if (r.totals.suppressed) out.push('', `${plural(r.totals.suppressed, 'finding is', 'findings are')} suppressed in \`saut.json\` and not counted.`);
-  const w = r.workspace;
+  let w = r.workspace;
   out.push('', `What the agent setup adds to a plain ${view.title} session:`, '', ...view.capabilities.map((x) => `- ${x.label}: ${x.value}`));
   out.push('', `Token cost: ${fmtNum(view.alwaysOnTokens)} tokens in every session for descriptions${r.totals.instructionTokens ? ' and instruction files' : ''}, up to ${fmtNum(view.invokeTokens)} more when all of them run.`);
   const over = loaded.filter((a) => a.cost?.over.length);
@@ -360,6 +492,24 @@ export function toMarkdown(r: Report, viewId: string = defaultView(r)): string {
     }
   }
 
+  const brief = (title: string, intro: string, list: Item[]) => {
+    if (!list.length) return;
+    out.push('', `## ${title}`, '', intro, '');
+    const byCode = [...list.reduce((m, it) => m.set(it.f.code, [...(m.get(it.f.code) ?? []), it]), new Map<string, Item[]>()).values()];
+    for (const g of byCode) {
+      out.push(`- **${g[0].f.title ?? ruleInfo(g[0].f.code)?.title ?? g[0].f.code}** (rule \`${g[0].f.code}\`)`);
+      for (const it of g) {
+        const ev = (it.f.evidence ?? []).filter((e) => e.found);
+        if (!ev.length) out.push(`  - ${fileRef(it.file, it.f.line)}: ${plain(it.f.message)}`);
+        else for (const e of ev) out.push(`  - ${fileRef(it.file, e.line ?? it.f.line)}: ${e.says}${e.quote ? `: “${e.quote}”` : ''}`);
+      }
+    }
+  };
+  brief('Notes', 'Each one is true, and often intended: a length over a recommendation, an instruction file that costs tokens in every session, a skill only another skill starts. Worth a look, not a defect.', notes);
+  brief('Signals to look at', 'Each one is inferred from the wording of a file or from code patterns. Read the quoted line before acting on it.', signals);
+  brief('In tests and examples', 'These files sit in test, fixture, example or demo folders, which harnesses do not load for the repository\'s users.', notLive);
+  brief('In files not loaded from this repository', `${r.inventory ? r.inventory.harnesses.map(titleOf).join(' and ') : 'The evaluated harnesses'} do not load these files when started in this repository. The findings apply once someone installs or copies the file where a harness loads it.`, notLoadedF);
+
   // ---- files ----
   out.push('', '## Files checked', '');
   if (r.artifacts.length) {
@@ -368,12 +518,14 @@ export function toMarkdown(r: Report, viewId: string = defaultView(r)): string {
       const url = link(a.path, null);
       const nm = `${url ? `[${cell(a.label)}](${url})` : `\`${cell(a.label)}\``} (${a.kind === 'agent' ? 'subagent' : a.kind})`;
       const can = !a.toolList.present ? 'none, session permissions' : [a.toolList.shell ? 'Shell' : null, a.toolList.edit ? 'edit files' : null, a.toolList.mcp ? 'MCP tools' : null].filter(Boolean).join(', ') || 'read only';
-      const mine = a.findings.filter(inView);
+      const mine = a.findings.filter(inView).filter((f) => !f.signal && f.live);
       const cnt = Object.fromEntries(SEVS.map((s) => [s, mine.filter((f) => f.severity === s).length]));
       out.push(`| ${nm} | ${view.notLoaded.includes(a.label) ? 'not loaded' : can} | ${view.notLoaded.includes(a.label) ? '' : countsText(cnt, SEVS)} |`);
     }
   }
+  const loadsHere = (p: string) => !evaluated || (r.inventory!.byPath[p] ?? []).some((l) => l.harness === view.harness);
   if (w.files) {
+    w = { ...w, instructions: w.instructions.map((i) => ({ ...i, paths: i.paths.filter(loadsHere) })).filter((i) => i.paths.length), hooks: w.hooks.filter((k) => loadsHere(k.file)), mcp: w.mcp.filter((m) => loadsHere(m.file)), code: w.code.filter((c) => loadsHere(c.path)) };
     out.push('', `Agent workspace: ${w.files} files (${kindsLine(w.byKind).replace(/ · /g, ', ')}).`);
     if (w.instructions.length) {
       out.push('', 'Loaded into every session:', '');
@@ -401,7 +553,8 @@ export function toMarkdown(r: Report, viewId: string = defaultView(r)): string {
   const others = r.views.filter((v) => v.harness !== view.harness);
   if (others.length) {
     out.push('', '## Other harnesses', '', 'The same files on other harnesses, from the same scan:', '');
-    for (const v of others) out.push(`- ${v.title}: ${countsText(v.counts)}${v.counts.info ? `, ${plural(v.counts.info, 'note')}` : ''}${v.notLoaded.length ? ` (does not load ${plural(v.notLoaded.length, 'file')})` : ''}`);
+    for (const v of others) out.push(r.inventory && !v.evaluated ? `- ${v.title}: not evaluated (no loading model yet)`
+      : `- ${v.title}: ${countsText(v.counts)}${v.counts.info ? `, ${plural(v.counts.info, 'note')}` : ''}${v.notLoaded.length ? ` (does not load ${plural(v.notLoaded.length, 'file')})` : ''}`);
     out.push('', `For one of them: \`saut report <target> --view <id>\` (${others.map((v) => v.harness).join(', ')}).`);
   }
 

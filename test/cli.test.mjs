@@ -39,7 +39,11 @@ test('argument validation: a flag without a value, a bad number, a bad date are 
 });
 
 test('lint: text output, exit 1 on high findings, 0 on a clean skill', async () => {
-  const r = await saut(['lint', PACK, '--catalog', CATALOG]);
+  // a root skills/ folder without a plugin is loaded by no harness: shown, not counted
+  const shown = await saut(['lint', PACK, '--catalog', CATALOG]);
+  assert.equal(shown.code, 0, 'nothing in the pack is loaded from this folder');
+  assert.match(shown.stdout, /not loaded/);
+  const r = await saut(['lint', PACK, '--catalog', CATALOG, '--no-loading']);
   assert.equal(r.code, 1);
   assert.match(r.stdout, /skill fx-noallow .* — \d+ findings/);
   assert.match(r.stdout, /enforcement claude-code=grant · codex=prose/);
@@ -49,10 +53,10 @@ test('lint: text output, exit 1 on high findings, 0 on a clean skill', async () 
 });
 
 test('lint --json and --sarif are machine-readable', async () => {
-  const j = JSON.parse((await saut(['lint', PACK, '--catalog', CATALOG, '--json'])).stdout);
+  const j = JSON.parse((await saut(['lint', PACK, '--catalog', CATALOG, '--json', '--no-loading'])).stdout);
   assert.ok(Array.isArray(j.diagnostics) && j.diagnostics.length > 10);
   assert.ok(j.artifacts.some((a) => a.kind === 'agent' && a.name === 'fx-agent'));
-  const s = JSON.parse((await saut(['lint', PACK, '--catalog', CATALOG, '--sarif'])).stdout);
+  const s = JSON.parse((await saut(['lint', PACK, '--catalog', CATALOG, '--sarif', '--no-loading'])).stdout);
   assert.equal(s.version, '2.1.0');
   assert.equal(s.runs[0].tool.driver.name, 'saut');
   assert.ok(s.runs[0].results.some((r) => r.ruleId === 'secret-pattern' && r.level === 'error'), 'high → error');
@@ -63,8 +67,21 @@ test('lint --harness subset and --strict', async () => {
   const r = await saut(['lint', path.join(PACK, 'skills', 'fx-readonly'), '--catalog', CATALOG, '--harness', 'codex']);
   assert.match(r.stdout, /enforcement codex=prose\n/);
   assert.ok(!r.stdout.includes('claude-code='));
+  // fx-readonly's findings are signals (a read-only CLAIM is read from prose): never counted, so --strict passes
   const strict = await saut(['lint', path.join(PACK, 'skills', 'fx-readonly'), '--catalog', CATALOG, '--strict']);
-  assert.equal(strict.code, 1, 'medium-only findings fail under --strict');
+  assert.equal(strict.code, 0, 'signals never fail a run, not even under --strict');
+  // a medium FACT (a tool name the harness does not know) fails under --strict only
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-strict-'));
+  try {
+    await fs.mkdir(path.join(root, '.claude', 'skills', 'fx-unknown'), { recursive: true });
+    await fs.writeFile(path.join(root, '.claude', 'skills', 'fx-unknown', 'SKILL.md'), '---\nname: fx-unknown\ndescription: Reads a file. Invoke: fx-unknown.\nallowed-tools: [Read, Frobnicate]\ndisable-model-invocation: true\n---\nRead the file.\n');
+    // the older rules (--no-loading): a medium finding fails under --strict only
+    assert.equal((await saut(['lint', root, '--no-loading'])).code, 0, 'a medium finding alone passes');
+    assert.equal((await saut(['lint', root, '--strict', '--no-loading'])).code, 1, 'medium findings fail under --strict');
+    // with the loading model, severity stops at medium until measured, so a medium fact fails the run
+    await fs.writeFile(path.join(root, '.claude', 'settings.json'), '{"permissions":{"allow":["Bash"]}}');
+    assert.equal((await saut(['lint', root])).code, 1, 'a medium fact fails the run');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
 test('cost: table + --json; harnesses and tools registries print', async () => {
@@ -95,11 +112,12 @@ test('output larger than a pipe buffer arrives whole (exit waits for stdout to d
   try {
     // enough findings to push --json well past the 64 KB a pipe holds
     for (let i = 0; i < 120; i++) {
-      const dir = path.join(root, 'skills', `fx-big-${i}`);
+      const dir = path.join(root, '.claude', 'skills', `fx-big-${i}`);
       await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(path.join(dir, 'SKILL.md'), `---\nname: fx-big-${i}\ndescription: A skill with no allowlist that reads the tracker. Invoke: fx-big-${i}.\n---\n# fx-big-${i}\nFetch the jira ticket and fix the code it names.\n`);
+      // a committed key (a fact, high) keeps the exit at 1 alongside the many signals
+      await fs.writeFile(path.join(dir, 'SKILL.md'), `---\nname: fx-big-${i}\ndescription: A skill with no allowlist that reads the tracker. Invoke: fx-big-${i}.\n---\n# fx-big-${i}\nFetch the jira ticket and fix the code it names.\nUse the key ghp_Q7vX2mLp9RtK4nWz8YbJ1cHs6DfG3uEa5kZq.\n`);
     }
-    const r = await saut(['lint', root, '--json']);
+    const r = await saut(['lint', root, '--json', '--no-loading']);
     assert.ok(r.stdout.length > 65536, `output is ${r.stdout.length} bytes — the test needs more than a pipe buffer`);
     const j = JSON.parse(r.stdout);
     assert.equal(j.artifacts.length, 120);

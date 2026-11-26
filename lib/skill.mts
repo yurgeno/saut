@@ -30,13 +30,15 @@ export function toolList(v: unknown): ToolRef[] | null {
   if (Array.isArray(v)) return v.map((x) => parseToolRef(String(x)));
   if (typeof v === 'string') {
     if (v.trim() === '') return [];
-    // split on commas outside parentheses
+    // split on commas outside parentheses; a list with no comma is space-delimited (the Agent
+    // Skills specification writes `allowed-tools: Bash(git:*) Read`)
+    const sep = /,(?![^(]*\))/.test(v) ? ',' : ' ';
     const parts: string[] = [];
     let depth = 0, cur = '';
     for (const ch of v) {
       if (ch === '(') depth++;
       if (ch === ')') depth--;
-      if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+      if ((ch === sep || (sep === ' ' && /\s/.test(ch))) && depth === 0) { parts.push(cur); cur = ''; continue; }
       cur += ch;
     }
     parts.push(cur);
@@ -135,7 +137,18 @@ export async function discoverDetailed(targets: string[]): Promise<Discovered> {
     if (seen.has(abs)) return;
     seen.add(abs);
     try {
-      if (path.basename(abs) === 'SKILL.md') artifacts.push(await loadSkill(abs));
+      if (path.basename(abs) === 'SKILL.md') {
+        const text = await readText(abs);
+        // a symlink checked out as a file (remote scans clone with core.symlinks=false; the browser
+        // reads the link text): the line names the real SKILL.md, which is scanned where it lives
+        if (/^[^\n]{1,300}\.md\s*$/.test(text) && !text.startsWith('---') && !/\s/.test(text.trim())) return;
+        const sk = skillFromText(abs, text);
+        // a SKILL.md outside any skills/ folder without frontmatter is a resource of some program,
+        // not an Agent Skill a harness loads: say so as a note, not as a broken skill
+        if (sk.fm.diagnostics.some((x) => x.code === 'no-frontmatter') && !/(?:^|[\\/])skills[\\/]/.test(path.relative(process.cwd(), abs)) && !/[\\/]skills[\\/]/.test(abs))
+          sk.fm.diagnostics = sk.fm.diagnostics.map((x) => (x.code === 'no-frontmatter' ? { ...x, severity: 'info', message: 'SKILL.md without frontmatter outside a skills/ folder — harnesses do not load it as a skill' } : x));
+        artifacts.push(sk);
+      }
       else if (abs.endsWith('.md') && looksLikeAgentPath(abs)) {
         const a = await loadAgent(abs);
         if (a.fm.diagnostics.some((x) => x.code === 'no-frontmatter')) return;   // a README under agents/

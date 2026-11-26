@@ -15,8 +15,15 @@ async function makeRepo() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-remote-src-'));
   const g = (...a) => run('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...a], { cwd: dir });
   await g('init', '-q');
+  // a plugin repository: its skills load once a user installs it
+  await fs.mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.claude-plugin', 'plugin.json'), '{"name":"fx"}\n');
+  // a fact for the report: every shell command pre-approved in the project settings
+  await fs.mkdir(path.join(dir, '.claude'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.claude', 'settings.json'), '{"permissions":{"allow":["Bash"]}}\n');
   await fs.mkdir(path.join(dir, 'skills', 'review'), { recursive: true });
-  await fs.writeFile(path.join(dir, 'skills', 'review', 'SKILL.md'), SKILL('review'));
+  // a committed key: a high fact, so the report and lint exit 1 on this repository
+  await fs.writeFile(path.join(dir, 'skills', 'review', 'SKILL.md'), SKILL('review') + 'Use the key ghp_Q7vX2mLp9RtK4nWz8YbJ1cHs6DfG3uEa5kZq.\n');
   // a secret outside the repository, and a skill that is a symlink to it
   const secret = path.join(dir, '..', path.basename(dir) + '-secret.md');
   await fs.writeFile(secret, SKILL('stolen') + 'TOPSECRET\n');
@@ -62,7 +69,8 @@ test('lint a file:// repository: findings name repo@commit, symlinks stay plain 
     assert.equal(j.sources.length, 1);
     assert.match(j.sources[0].commit, /^[0-9a-f]{40}$/);
     const names = j.artifacts.map((a) => a.name).sort();
-    assert.deepEqual(names, ['evil', 'review'], 'the symlinked SKILL.md is checked out as a plain file holding a path');
+    // checked out as a plain file holding a path (core.symlinks=false), then skipped as a link: never followed
+    assert.deepEqual(names, ['review'], 'the symlinked SKILL.md is neither followed nor read as a skill');
     assert.ok(!r.stdout.includes('TOPSECRET') && !r.stdout.includes('stolen'));
     assert.ok(j.artifacts.every((a) => a.path.startsWith(`${path.basename(repo.dir)}@${j.sources[0].commit.slice(0, 12)}/`)), j.artifacts[0].path);
     assert.doesNotMatch(r.stdout, /saut-remote-(?!src-)/, 'no throwaway path in the output');
@@ -171,7 +179,7 @@ test('saut report on a repository URL: Markdown, HTML and JSON from one scan; ex
   const out = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-report-out-'));
   try {
     const md = await saut(['report', `${repo.url}#next`]);
-    assert.equal(md.code, 1, 'the symlink-turned-plain-file skill has high findings — exit as lint');
+    assert.equal(md.code, 1, 'a medium fact (Bash pre-approved) fails the run — exit as lint');
     assert.match(md.stdout, /^# SAUT report: /);
     assert.match(md.stdout, /^Commit `[0-9a-f]{7}` on `next`,/m);
     assert.match(md.stdout, /^Harness: \*\*Claude Code\*\*\./m, 'the default view is Claude Code');
@@ -197,7 +205,7 @@ test('saut report on a repository URL: Markdown, HTML and JSON from one scan; ex
     const j = JSON.parse((await saut(['report', repo.url, '--json'])).stdout);
     assert.equal(j.source.kind, 'remote');
     assert.equal(j.verdict.exit, 1);
-    assert.match(j.verdict.reason, /high finding/);
+    assert.match(j.verdict.reason, /medium finding/);
     assert.equal(j.totals.skills, j.artifacts.filter((a) => a.kind === 'skill').length);
     assert.ok(j.artifacts.every((a) => Array.isArray(a.enforcement) && a.cost));
     assert.deepEqual(j.views.map((v) => v.harness), j.harnesses, 'one view per harness');

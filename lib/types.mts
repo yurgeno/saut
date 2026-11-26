@@ -26,6 +26,20 @@ export interface Diagnostic {
   guidance?: GuidanceMark; // a vendor-guidance finding: its class, when it was verified, from where
   suppressed?: { reason: string; file: string };   // silenced in saut.json — kept, marked, not counted
   evidence?: Evidence[];   // why THIS severity: the lines the estimate rests on, and what was looked for and not found
+  // A SIGNAL is inferred from prose or patterns (what the text seems to ask, what a script might do):
+  // worth a look, never counted in the totals or the verdict, never high. A finding without it is a
+  // FACT read off the file. `live: false`: the file sits in tests, fixtures, examples or demos that
+  // no harness loads for the repository's users — shown apart, not counted.
+  signal?: boolean;
+  live?: boolean;
+  // set by the loading model (lib/gate.mts): which evaluated harness loads the file, and when
+  loads?: { harness: string; when: string }[];
+  loaded?: boolean;
+  // v2 (lib/facts.mts): a FACT carries its evidence level; everything the older rules infer from
+  // wording or code is an OBSERVATION — CLI only (--observations), never in the report or the count
+  level?: 'E1' | 'E2';
+  note?: boolean;               // a fact that is true but often intended (lib/facts.mts FactKind): shown, never counted
+  observation?: boolean;        // false: no evaluated harness loads the file from this repository — shown apart, not counted
 }
 
 // The facts a severity estimate rests on. A rule that reads prose guesses at intent; showing the

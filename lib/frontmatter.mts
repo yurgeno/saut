@@ -62,7 +62,7 @@ function inlineValue(v: string, diag: (m: string) => void): unknown {
   return scalar(t);
 }
 
-const KEY = /^([A-Za-z0-9_.\-]+|"[^"]+"|'[^']+'):(?:\s+(.*)|$)/;
+const KEY = /^([A-Za-z0-9_.\-/]+|"[^"]+"|'[^']+'):(?:\s+(.*)|$)/;
 
 export function parseFrontmatter(text: string, file: string): Frontmatter {
   const diagnostics: Diagnostic[] = [];
@@ -126,6 +126,16 @@ export function parseFrontmatter(text: string, file: string): Frontmatter {
     return [s, j];
   }
 
+  // A scalar that continues on more-indented lines (a plain or quoted multi-line value, YAML folds
+  // the line breaks into spaces): the joined text and the next index.
+  function continued(i: number, indent: number, first: string): [unknown, number] {
+    const parts = first.trim() ? [first.trim()] : [];
+    let j = i + 1;
+    while (j < lines.length && lines[j].indent > indent) { parts.push(lines[j].text.trim()); j++; }
+    const t = parts.join(' ');
+    return [/^(["']).*\1$/s.test(t) ? scalar(t) : /^["'[{]/.test(t) ? inlineValue(t, (msg) => diagAt(lines[i].n, msg)) : scalar(t), j];
+  }
+
   // Parse a mapping whose keys sit at `indent`; returns [value, next index].
   function parseMap(i: number, indent: number, top: boolean): [Record<string, unknown>, number] {
     const o: Record<string, unknown> = Object.create(null);
@@ -145,10 +155,15 @@ export function parseFrontmatter(text: string, file: string): Frontmatter {
       const record = (v: unknown) => { if (top) (all[key] ??= []).push(v); };
       const next = lines[i + 1];
       if (rest.trim() === '' && next && next.indent > indent) {
-        // nested block: map or list
+        // nested block: map or list — or a scalar that starts on the next line
         if (next.text.startsWith('- ')) { const [v, j] = parseList(i + 1, next.indent); o[key] = v; record(v); i = j; }
+        else if (!KEY.test(next.text)) { const [v, j] = continued(i, indent, ''); o[key] = v; record(v); i = j; }
         else { const [v, j] = parseMap(i + 1, next.indent, false); o[key] = v; record(v); i = j; }
         continue;
+      }
+      if (rest.trim() !== '' && !/^[>|][+-]?$/.test(rest.trim()) && next && next.indent > indent) {
+        // a value continued on more-indented lines
+        const [v, j] = continued(i, indent, rest); o[key] = v; record(v); i = j; continue;
       }
       if (rest.trim() === '' && next && next.indent === indent && next.text.startsWith('- ')) {
         // YAML allows a list at the SAME indent as its key
@@ -168,16 +183,12 @@ export function parseFrontmatter(text: string, file: string): Frontmatter {
       const item = L.text.slice(2);
       const m = item.match(KEY);
       if (m) {
-        // `- key: value` → a map item; continuation keys sit at indent+2
-        const first: Record<string, unknown> = {};
-        first[m[1]] = (m[2] ?? '').trim() === '' ? '' : inlineValue(m[2] ?? '', (msg) => diagAt(L.n, msg));
-        const next = lines[i + 1];
-        if (next && next.indent === indent + 2 && !next.text.startsWith('- ')) {
-          const [more, j] = parseMap(i + 1, indent + 2, false);
-          Object.assign(first, more);
-          i = j;
-        } else i++;
-        arr.push(first);
+        // `- key: value` → a map item whose keys sit at indent+2: read it as that map, so nested
+        // blocks under its keys (`- hooks:` → a list) parse like anywhere else
+        lines[i] = { n: L.n, indent: indent + 2, text: item };
+        const [map, j] = parseMap(i, indent + 2, false);
+        arr.push(map);
+        i = j;
       } else { arr.push(inlineValue(item, (msg) => diagAt(L.n, msg))); i++; }
     }
     return [arr, i];

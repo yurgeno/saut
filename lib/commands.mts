@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { loadHarnesses } from './caps.mts';
 import { costOf, estimateTokens, overBudget, validateBudgets } from './cost.mts';
 import { lintArtifact, matrix, sortDiags, toSarif } from './lint.mts';
-import { explain, RULES } from './rules.mts';
+import { counted, explain, isLivePath, RULES } from './rules.mts';
 import { active, applySuppressions, loadSuppressions, namesOf } from './suppress.mts';
 import { deploymentOf, guidanceStatus, lintGuidance, lintModelTiers, localCatalogs, sandboxedAgents } from './guidance.mts';
 import { applyFix, lineDiff } from './fix.mts';
@@ -26,6 +26,9 @@ import { c, count, exists, fail, isDir, readText, rel, shownText, toJson } from 
 import type { Fetched } from './remote.mts';
 import { scanWorkspace, type Surface } from './workspace.mts';
 import { liveFindings, unitsOf, type Unit } from './copies.mts';
+import { gateFindings, type LoadingGate } from './gate.mts';
+import { extract } from './extract.mts';
+import { FACT_IDS, runFacts } from './facts.mts';
 
 export const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const VERSION: string = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8')).version;
@@ -34,6 +37,8 @@ export interface Opts {
   _: string[];
   remote?: Fetched[];       // remote targets, already fetched into throwaway directories (remote.mts)
   noWorkspace?: boolean;    // skills and agents only (--no-workspace)
+  noLoading?: boolean;      // findings not checked against the loading model (--no-loading)
+  observations?: boolean;   // lint: show the E3 observations too (--observations)
   json?: boolean;
   sarif?: boolean;
   harness?: string[];
@@ -129,7 +134,7 @@ export async function load(targets: string[], opts: Opts): Promise<Loaded> {
 }
 
 // ---- lint ---------------------------------------------------------------------------
-export async function runLint(targets: string[], opts: Opts): Promise<{ diagnostics: Diagnostic[]; artifacts: Artifact[]; surfaces: Surface[]; harnesses: HarnessCaps[]; taut: TautContext | null; note: string | null; ignored: string[]; scanNote?: string | null; scanners?: string[] }> {
+export async function runLint(targets: string[], opts: Opts): Promise<{ diagnostics: Diagnostic[]; artifacts: Artifact[]; surfaces: Surface[]; harnesses: HarnessCaps[]; taut: TautContext | null; note: string | null; ignored: string[]; scanNote?: string | null; scanners?: string[]; loading: LoadingGate | null; loadingNote: string | null }> {
   const { artifacts, harnesses, registry, agentsByName, taut, tautFindings, note, ignored } = await load(targets, opts);
   const diagnostics: Diagnostic[] = [...tautFindings];
   const local = await localCatalogs(harnesses);
@@ -160,6 +165,24 @@ export async function runLint(targets: string[], opts: Opts): Promise<{ diagnost
     diagnostics.push(...r.diagnostics);
     scanNote = r.note; scanners = r.ran;
   }
+  // v2: with a loading model, the rules with a passport (lib/facts.mts) produce the facts; what the
+  // older rules say under the same codes is replaced, everything else they say is an observation
+  const gated = await gateFindings(diagnostics, { targets, harnesses: harnesses.map((h) => h.id), taut: !!taut, off: opts.noLoading });
+  if (gated.gate) {
+    const g = gated.gate;
+    const discovered: { rel: string; kind: string }[] = [];
+    for (const a of artifacts) { const r = await g.relOf(a.path); if (r !== null) discovered.push({ rel: r, kind: a.kind }); }
+    for (const s of ws.surfaces) { const r = await g.relOf(s.path); if (r !== null) discovered.push({ rel: r, kind: s.kind }); }
+    // paths as the scanner names them (the root as given, not its real path), so facts and files line up
+    const xm = await extract({ root: g.model.root, model: g.model, evaluated: g.evaluated, discovered });
+    // (a signal under a fact's code is the older inference, a different claim: it stays an observation)
+    const kept = gated.diagnostics.filter((x) => !FACT_IDS.has(x.code) || x.signal).map((x) => (x.code === 'load-failed' ? x : { ...x, observation: true }));
+    // a fact keeps the mechanical fix the older rule offered for the same finding
+    const fixes = gated.diagnostics.filter((x) => x.autofix && FACT_IDS.has(x.code));
+    const facts = runFacts(xm).map((f) => { const o = fixes.find((x) => x.code === f.code && path.resolve(x.path) === path.resolve(f.path)); return o ? { ...f, autofix: o.autofix } : f; });
+    diagnostics.length = 0;
+    diagnostics.push(...kept, ...facts);
+  }
   // saut.json suppressions: marked, not dropped; a stale one is reported
   const suppressions = await loadSuppressions(taut ? taut.packRoot : path.resolve(targets[0] ?? '.'));
   // linting part of what saut.json covers: only the linted artifacts' entries can be unused
@@ -170,21 +193,31 @@ export async function runLint(targets: string[], opts: Opts): Promise<{ diagnost
   const base = scope ?? path.resolve(roots[0]);
   for (const s of ws.surfaces) names.set(s.path, path.relative(base, s.path).split(path.sep).join('/'));
   const marked = applySuppressions(diagnostics, names, suppressions, whole ? {} : { only: new Set([...names.values()]) });
-  return { diagnostics: sortDiags(explain(marked)), artifacts, surfaces: ws.surfaces, harnesses, taut, note, ignored: ignoredNow, scanNote, scanners };
+  // tests, fixtures, examples and demos are not what the repository's users load: marked, not counted
+  const rootsAbs = roots.map((r) => path.resolve(r));
+  const liveOf = (p: string) => { const r = rootsAbs.find((x) => p === x || p.startsWith(x + path.sep)); return isLivePath((r ? path.relative(r, p) : p).split(path.sep).join('/')); };
+  const explained = explain(marked).map((x) => (liveOf(x.path) ? x : { ...x, live: false }));
+  return { diagnostics: sortDiags(explained), artifacts, surfaces: ws.surfaces, harnesses, taut, note, ignored: ignoredNow, scanNote, scanners, loading: gated.gate, loadingNote: gated.note };
 }
 
 export async function cmdLint(opts: Opts): Promise<number> {
   if (opts.write && !opts.fix) { process.stderr.write('saut: --write applies fixes — use it with --fix\n'); return 2; }
   if (opts.fix) return cmdFix(opts);
-  const { diagnostics, artifacts, surfaces, harnesses, taut, note, ignored, scanNote, scanners } = await runLint(opts._, opts);
+  const all = await runLint(opts._, opts);
+  const { artifacts, surfaces, harnesses, taut, note, ignored, scanNote, scanners, loading, loadingNote } = all;
+  // observations (E3) are shown only on request; they never count
+  const hiddenObs = opts.observations ? 0 : all.diagnostics.filter((x) => x.observation && !x.suppressed).length;
+  const diagnostics = opts.observations ? all.diagnostics : all.diagnostics.filter((x) => !x.observation);
   const root = path.resolve(taut ? taut.packRoot : opts._[0] ?? '.');
   const { units, other } = unitsOf(artifacts, surfaces, diagnostics, (p) => path.relative(root, p).split(path.sep).join('/') || path.basename(p));
   // one verdict for every output format — a CI job that adds --json must not stop catching
   // "the target matched nothing"
   const live = active(diagnostics);
+  const facts = diagnostics.filter(counted);
   const found = artifacts.length + surfaces.length;
   const exit = !found ? 1
-    : live.some((x) => x.severity === 'high') || (opts.strict && live.some((x) => x.severity === 'medium')) ? 1 : 0;
+    // with a loading model severity stops at medium until a rule is measured, so medium fails the run
+    : facts.some((x) => x.severity === 'high') || ((opts.strict || !!loading) && facts.some((x) => x.severity === 'medium')) ? 1 : 0;
   const remote = opts.remote?.length === 1 && opts._.length === 1 ? opts.remote[0] : null;
   if (opts.sarif) { process.stdout.write(toJson(remote
     ? toSarif(diagnostics, VERSION, remote.root, { repositoryUri: remote.spec.url, revisionId: remote.commit, ...(remote.spec.ref ? { branch: remote.spec.ref } : {}) })
@@ -207,19 +240,21 @@ export async function cmdLint(opts: Opts): Promise<number> {
     for (const f of opts.remote ?? []) process.stdout.write(c.dim(`remote ${f.spec.url}${f.spec.ref ? ` #${f.spec.ref}` : ''} @ ${f.commit.slice(0, 12)}${f.spec.subpath ? ` · ${f.spec.subpath}` : ''} — fetched read-only, removed after the run\n`));
     if (scanners?.length) process.stdout.write(c.dim(`content scan: ${scanners.join(', ')}\n`));
     if (scanNote) process.stdout.write(c.yellow(shownText(scanNote) + '\n'));
+    if (loading) process.stdout.write(c.dim(`loading model: ${loading.evaluated.join(', ')} — facts only; a finding on a file they do not load from this folder is shown as not loaded and not counted (--no-loading counts it)${loading.notEvaluated.length ? `; not evaluated: ${loading.notEvaluated.join(', ')}` : ''}\n`));
+    else if (loadingNote) process.stdout.write(c.dim(shownText(loadingNote) + '\n'));
     const byArtifact = new Map(artifacts.map((a) => [a.path, a]));
     const printUnit = (u: Unit, label: string) => {
-      const n = u.findings.filter((f) => !f.d.suppressed).length, s = u.findings.length - n;
+      const n = u.findings.filter((f) => !f.d.suppressed && !f.d.note).length, nn = u.findings.filter((f) => !f.d.suppressed && f.d.note).length, s = u.findings.length - n - nn;
       const copies = u.paths.length > 1 ? c.dim(` · ${u.paths.length} copies${u.identical ? ', identical' : ', they differ'}: ${u.paths.map(rel).join(', ')}`) : ` ${c.dim(rel(u.paths[0]))}`;
-      process.stdout.write(`${c.bold(label)}${copies} — ${n ? count(n, 'finding') : c.green('clean')}${s ? c.dim(` (${s} suppressed)`) : ''}\n`);
+      process.stdout.write(`${c.bold(label)}${copies} — ${n ? count(n, 'finding') : c.green('clean')}${nn ? c.dim(`, ${count(nn, 'note')}`) : ''}${s ? c.dim(` (${s} suppressed)`) : ''}\n`);
       const told = new Set<string>();   // the rule-level advice once per unit; a concrete autofix every time
       for (const f of u.findings.filter((y) => y.d.suppressed)) process.stdout.write(c.dim(`  suppressed ${f.d.code}${f.d.line ? `:${f.d.line}` : ''} — ${f.d.suppressed!.reason}\n`));
       for (const f of u.findings.filter((y) => !y.d.suppressed)) {
         const x = f.d;
-        const sev = x.severity === 'high' ? c.red('high  ') : x.severity === 'medium' ? c.yellow('medium') : x.severity === 'low' ? 'low   ' : c.dim('info  ');
+        const sev = x.note ? c.dim('note  ') : x.signal ? c.dim('signal') : x.severity === 'high' ? c.red('high  ') : x.severity === 'medium' ? c.yellow('medium') : x.severity === 'low' ? 'low   ' : c.dim('info  ');
         const where = u.paths.length > 1 && f.paths.length < u.paths.length ? c.dim(` (in ${f.paths.map(rel).join(', ')})`) : '';
         const file = u.surface && x.path !== u.paths[0] ? c.dim(` ${rel(x.path)}`) : '';
-        process.stdout.write(`  ${sev} ${x.code}${x.harness ? c.dim(` [${x.harness}]`) : ''}${file}${x.line ? c.dim(`:${x.line}`) : ''} — ${shownText(x.message)}${x.precedent ? c.dim(` (${x.precedent})`) : ''}${where}\n`);
+        process.stdout.write(`  ${sev} ${x.code}${x.loaded === false ? c.dim(' (not loaded)') : x.live === false ? c.dim(' (test/example file)') : ''}${x.harness ? c.dim(` [${x.harness}]`) : ''}${file}${x.line ? c.dim(`:${x.line}`) : ''} — ${shownText(x.message)}${x.precedent ? c.dim(` (${x.precedent})`) : ''}${where}\n`);
         // why this severity — shown where it is a claim worth checking (high/medium); JSON has it always
         if (x.evidence && (x.severity === 'high' || x.severity === 'medium'))
           for (const e of x.evidence) process.stdout.write(c.dim(`         ${e.found ? '+' : '-'} ${e.says}${e.line ? ` — line ${e.line}` : ''}${e.quote ? `: "${shownText(e.quote)}"` : ''}\n`));
@@ -247,13 +282,17 @@ export async function cmdLint(opts: Opts): Promise<number> {
     // findings about saut.json itself (a stale or invalid suppression) and a pack's model ladder
     for (const x of other.filter((y) => !y.suppressed)) process.stdout.write(`${c.yellow(x.severity.padEnd(6))} ${x.code} ${c.dim(rel(x.path))} — ${shownText(x.message)}\n`);
     const uniq = liveFindings(units, other);
-    const hi = uniq.filter((x) => x.severity === 'high').length;
-    const med = uniq.filter((x) => x.severity === 'medium').length;
-    const low = uniq.filter((x) => x.severity === 'low' || x.severity === 'info').length;
+    const fx = uniq.filter(counted);
+    const hi = fx.filter((x) => x.severity === 'high').length;
+    const med = fx.filter((x) => x.severity === 'medium').length;
+    const low = fx.filter((x) => x.severity === 'low' || x.severity === 'info').length;
+    const notLoaded = uniq.filter((x) => x.loaded === false && !x.signal && !x.note).length;
+    const notes = uniq.filter((x) => x.note && x.live !== false && x.loaded !== false).length;
+    const sig = uniq.filter((x) => x.signal && x.live !== false && x.loaded !== false).length, notLive = uniq.filter((x) => x.live === false && x.loaded !== false).length;
     const sup = diagnostics.length - live.length;
     const repeated = live.length - uniq.length;
     const named = units.filter((u) => !u.surface).length;
-    if (found) process.stdout.write(`\n${count(named, 'skill or agent', 'skills and agents')}${named !== artifacts.length ? ` (${count(artifacts.length, 'file')})` : ''}, ${count(surfaces.length, 'workspace file')} — ${count(uniq.length, 'finding')} (${hi} high, ${med} medium, ${low} low)${repeated ? c.dim(`, ${repeated} more repeated in copies`) : ''}${sup ? `, ${sup} suppressed in saut.json` : ''}\n`);
+    if (found) process.stdout.write(`\n${count(named, 'skill or agent', 'skills and agents')}${named !== artifacts.length ? ` (${count(artifacts.length, 'file')})` : ''}, ${count(surfaces.length, 'workspace file')} — ${count(fx.length, 'finding')} (${hi} high, ${med} medium, ${low} low)${notes ? `, ${count(notes, 'note')} (true, often intended; not counted)` : ''}${sig ? `, ${count(sig, 'signal')} to look at` : ''}${notLoaded ? c.dim(`, ${notLoaded} on files not loaded by ${loading!.evaluated.join(' or ')}`) : ''}${notLive ? c.dim(`, ${notLive} in tests or examples`) : ''}${repeated ? c.dim(`, ${repeated} more repeated in copies`) : ''}${sup ? `, ${sup} suppressed in saut.json` : ''}${hiddenObs ? c.dim(`; ${hiddenObs} observations from wording or code not shown (--observations)`) : ''}\n`);
   }
   return exit;
 }

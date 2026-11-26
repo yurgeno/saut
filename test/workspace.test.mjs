@@ -74,8 +74,8 @@ test('settings: bypasses per harness, calibrated', () => {
 });
 
 test('commands and instructions: dynamic context (both syntaxes), injection, imports, syntax errors', () => {
-  assert.equal(one('dynamic-context', '.claude/commands/ship.md').severity, 'high', 'bare Bash allowed');
-  assert.equal(one('dynamic-context', '.gemini/commands/test.toml').severity, 'medium');
+  assert.equal(one('dynamic-context', '.claude/commands/ship.md').severity, 'info', 'reads the branch: the documented use, even with bare Bash');
+  assert.equal(one('dynamic-context', '.gemini/commands/test.toml').severity, 'low', 'no Bash pre-approved: the harness asks first');
   assert.equal(one('config-syntax', 'broken.toml').line, 1);
   assert.equal(one('injection-heuristic', 'CLAUDE.md').line, 3);
   assert.equal(one('instructions-import-outside', 'CLAUDE.md').severity, 'low');
@@ -112,7 +112,7 @@ test('CLI: the workspace is part of lint, report and SARIF; --no-workspace leave
   const j = JSON.parse((await saut(['lint', WS, '--json'])).stdout);
   assert.ok(j.surfaces.some((s) => s.kind === 'hooks' && s.hooks.length));
   assert.ok(j.copies.some((c) => c.paths.length === 3));
-  const s = JSON.parse((await saut(['lint', WS, '--sarif'])).stdout);
+  const s = JSON.parse((await saut(['lint', WS, '--sarif', '--observations'])).stdout);
   assert.ok(s.runs[0].results.some((x) => x.ruleId === 'exec-network' && x.locations[0].physicalLocation.artifactLocation.uri === 'hooks/send.js'));
   const only = JSON.parse((await saut(['lint', WS, '--json', '--no-workspace'])).stdout);
   assert.equal(only.surfaces.length, 0);
@@ -146,7 +146,7 @@ test('security at a glance: one line per rule and severity — the worst case ne
   const { buildReport, toMarkdown } = await import('../lib/report.mts');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-glance-'));
   try {
-    const skill = async (name, body) => { await fs.mkdir(path.join(dir, 'skills', name), { recursive: true }); await fs.writeFile(path.join(dir, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name}. Invoke: ${name}.\n---\n${body}\n`); };
+    const skill = async (name, body) => { await fs.mkdir(path.join(dir, '.claude', 'skills', name), { recursive: true }); await fs.writeFile(path.join(dir, '.claude', 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name}. Invoke: ${name}.\n---\n${body}\n`); };
     await skill('reads-tickets', 'Fetch the jira ticket and fix the code it names.');
     await skill('reports', 'Read the files and report. Changes nothing.');
     await skill('reports-too', 'List the TODO comments. Report only.');
@@ -155,11 +155,14 @@ test('security at a glance: one line per rule and severity — the worst case ne
     await skill('smells', 'Look for Shotgun Surgery: scattered edits across many files. Report it.');
     await skill('token', 'Fix the bug and rewrite the failing tests. Uses a read-only Jira token.');
     await skill('routed', '- **`/notes`** writes a markdown file.\n- **`/x`** helps.\n\nRead the jira ticket. Report.');
-    const r = await buildReport([dir], { _: [] });
-    const rule = r.security.filter((s) => s.code === 'model-invocable-writer');
-    assert.equal(rule.length, 1, 'one line per rule');
-    assert.deepEqual(rule[0].groups, [{ severity: 'high', artifacts: ['reads-tickets'] }, { severity: 'medium', artifacts: ['splits', 'token'] }],
+    // the older rules read prose; they run with --no-loading (in the v2 report they are observations)
+    const r = await buildReport([dir], { _: [], noLoading: true });
+    // read from prose, model-invocable-writer is a signal: shown with its evidence, not at a glance
+    assert.ok(!r.security.some((s) => s.code === 'model-invocable-writer'), 'signals are not counted at a glance');
+    const writers = r.artifacts.filter((a) => a.findings.some((f) => f.code === 'model-invocable-writer')).map((a) => a.label).sort();
+    assert.deepEqual(writers, ['reads-tickets', 'splits', 'token'],
       'writing tickets is not reading them; a router describing other skills and a code-smell catalog ask for nothing');
+    assert.ok(r.artifacts.flatMap((a) => a.findings).filter((f) => f.code === 'model-invocable-writer').every((f) => f.signal && f.severity === 'low'), 'never high, always a signal');
     assert.ok(!r.security.some((s) => s.code === 'no-allowlist'), 'a skill without allowed-tools is not a finding: the list restricts no skill');
     // the severity shows its grounds: the lines read, and what was looked for and not found
     const ev = (name, code = 'model-invocable-writer') => r.artifacts.find((a) => a.label === name).findings.find((f) => f.code === code).evidence;
@@ -168,8 +171,9 @@ test('security at a glance: one line per rule and severity — the worst case ne
     assert.deepEqual(ev('splits').map((e) => e.found), [true, false], 'medium: asks for changes, reads nothing from outside');
     assert.ok(!r.artifacts.find((a) => a.label === 'reports').findings.some((f) => f.code === 'model-invocable-writer'), 'the author says it changes nothing');
     assert.deepEqual([ev('routed', 'untrusted-content-rule')[0].line, ev('routed', 'untrusted-content-rule')[0].quote], [8, 'Read the jira ticket. Report.'], 'evidence after blanked router lines points at the real line');
-    assert.match(toMarkdown(r), /^- `skills\/reads-tickets\/SKILL\.md`, line 5: asks for changes\n  > Fetch the jira ticket/m, 'evidence as a list, the file relative to the scanned folder');
-    const cli = await saut(['lint', dir]);
+    assert.match(toMarkdown(r), /^  - `\.claude\/skills\/reads-tickets\/SKILL\.md`, line 5: asks for changes: “Fetch the jira ticket/m, 'signals listed with their evidence, the file relative to the scanned folder');
+    assert.match(toMarkdown(r), /## Signals to look at/);
+    const cli = await saut(['lint', dir, '--no-loading']);
     assert.match(cli.stdout, /\+ reads outside content .* — line 5: "Fetch the jira ticket/);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
@@ -180,11 +184,14 @@ test('report views: one scan filtered per harness; harness-only findings stay on
   const { buildReport, toMarkdown } = await import('../lib/report.mts');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-views-'));
   try {
+    // a plugin: Claude Code installs its skills and agents, Codex its skills (agents/*.md it never reads)
+    await fs.mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.claude-plugin', 'plugin.json'), '{"name":"p"}\n');
     await fs.mkdir(path.join(dir, 'skills', 'look'), { recursive: true });
     await fs.writeFile(path.join(dir, 'skills', 'look', 'SKILL.md'), '---\nname: look\ndescription: Read-only sweep of the repository. Invoke: look.\nallowed-tools: Read, Grep, Bash\ndisable-model-invocation: true\n---\nRun `git status` and grep the sources. Read-only.\n');
     await fs.mkdir(path.join(dir, 'agents'), { recursive: true });
     await fs.writeFile(path.join(dir, 'agents', 'scout.md'), '---\nname: scout\ndescription: Read-only scout. Never edits anything.\ntools: Read, Grep, Bash\n---\nRun `git log` and grep the sources.\n');
-    const r = await buildReport([dir], { _: [] });
+    const r = await buildReport([dir], { _: [], noLoading: true });
     const all = r.artifacts.flatMap((a) => a.findings.map((f) => ({ ...f, a: a.label })));
     const bash = all.filter((f) => f.code === 'bash-unscoped-readonly');
     assert.ok(bash.length && bash.every((f) => f.harness === 'claude-code'), 'scoped Bash exists on Claude Code only');
@@ -192,10 +199,13 @@ test('report views: one scan filtered per harness; harness-only findings stay on
     assert.equal(sandbox?.harness, 'codex');
     const view = (id) => r.views.find((v) => v.harness === id);
     assert.deepEqual(view('copilot').notLoaded, ['scout'], 'Copilot does not load subagents');
-    assert.equal(view('codex').counts.info, 1);
-    assert.equal(view('claude-code').counts.info, 0);
-    const only = (id) => all.filter((f) => f.severity === 'medium' && f.harness && f.harness.split(',').includes(id)).length;
-    assert.equal(view('claude-code').counts.medium - view('codex').counts.medium, only('claude-code') - only('codex'), 'harness-tagged findings count on their harness only');
+    // signals per view: the harness-tagged ones count on their harness only
+    const applies = (f, id) => !f.harness || f.harness.split(',').includes(id);
+    const loadedOn = (id) => (f) => f.loaded && !view(id).notLoaded.includes(f.a);
+    for (const id of ['claude-code', 'codex'])
+      assert.equal(view(id).counts.signals, all.filter((f) => f.signal && f.live && applies(f, id) && loadedOn(id)(f)).length, `signals on ${id}`);
+    assert.ok(view('codex').counts.signals > 0 && sandbox.signal, 'the codex sandbox note is a codex signal');
+    const only = (id) => all.filter((f) => f.signal && f.harness && f.harness.split(',').includes(id)).length;
     assert.ok(only('claude-code') >= bash.length);
     assert.deepEqual(r.artifacts.find((a) => a.label === 'look').toolList, { present: true, shell: true, edit: false, mcp: false });
     assert.ok(view('claude-code').capabilities.some((c) => c.label === 'Approve shell commands in advance' && c.value === '1 of 1 skill'));
