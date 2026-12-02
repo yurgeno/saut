@@ -82,11 +82,18 @@ class Tree {
     if (dir === null || depth < 0 || seen.has(dir)) return [];
     seen.add(dir);
     const out: string[] = [];
+    await this.collect(dir, depth, hidden, seen, out);
+    return out;
+  }
+  // one shared list for the whole walk: a huge repository must not be spread into call arguments
+  private async collect(dir: string, depth: number, hidden: boolean, seen: Set<string>, out: string[]): Promise<void> {
     for (const c of await this.children(dir)) {
       if (c.file) out.push(c.rel);
-      else if (c.dir && (hidden || !c.name.startsWith('.'))) out.push(...await this.files(c.rel, depth - 1, hidden, seen));
+      else if (c.dir && depth > 0 && (hidden || !c.name.startsWith('.'))) {
+        const sub = await this.isDir(c.rel);
+        if (sub !== null && !seen.has(sub)) { seen.add(sub); await this.collect(sub, depth - 1, hidden, seen, out); }
+      }
     }
-    return out;
   }
   async text(rel: string): Promise<string | null> {
     try { return await readText(path.join(this.real, rel), 2 * 1024 * 1024); } catch { return null; }

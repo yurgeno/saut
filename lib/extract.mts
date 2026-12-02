@@ -22,7 +22,9 @@ export interface XLoad { harness: string; when: string }
 
 interface XBase { file: string; abs: string; loads: XLoad[] }
 export interface XTool { raw: string; base: string; mcp: boolean }
-export interface XFrontmatter { present: boolean; errors: { message: string; line: number | null }[]; duplicates: { key: string; line: number | null }[]; notYaml: { message: string; line: number }[] }
+export interface XFrontmatter { present: boolean; errors: { message: string; line: number | null }[]; duplicates: { key: string; line: number | null }[]; notYaml: { message: string; line: number }[];
+  /** an unquoted `description` that YAML cuts at a comment: what is left of it (empty when it starts with `#`) */
+  commentCut: { line: number; kept: string } | null }
 export interface XShell { cmd: string; line: number }
 export interface XSkill extends XBase {
   name: string | null; description: string | null; descriptionLine: number | null; descriptionChars: number;
@@ -134,6 +136,29 @@ function notYamlOf(text: string): { message: string; line: number }[] {
   return out;
 }
 
+// An unquoted `description` is cut where YAML starts a comment: at ` #`, or entirely when the value
+// starts with `#` (checked with Claude Code 2.1.332 and Codex 0.172.0: both read only the text before
+// it; with nothing left, the description is missing). SAUT's own parser keeps the whole line.
+function commentCutOf(text: string): { line: number; kept: string } | null {
+  const raw = text.split(/\r?\n/);
+  if (raw[0] !== '---') return null;
+  for (let i = 1; i < raw.length && raw[i] !== '---' && raw[i] !== '...'; i++) {
+    const m = /^description:(?:\s+(.*))?$/.exec(raw[i]);
+    if (!m) continue;
+    const v = (m[1] ?? '').trim();
+    if (!v || /^["'>|[{&*!]/.test(v)) return null;
+    if (v.startsWith('#')) return { line: i + 1, kept: '' };
+    const parts = [v];
+    for (let j = i; j < raw.length && raw[j] !== '---' && raw[j] !== '...'; j++) {
+      if (j > i) { if (!/^\s+\S/.test(raw[j]) || /^\s*#/.test(raw[j])) break; parts.push(raw[j].trim()); }
+      const at = parts[parts.length - 1].search(/\s#/);
+      if (at >= 0) { parts[parts.length - 1] = parts[parts.length - 1].slice(0, at); return { line: j + 1, kept: parts.join(' ').trim() }; }
+    }
+    return null;
+  }
+  return null;
+}
+
 function frontmatterOf(text: string, file: string): XFrontmatter {
   const fm = parseFrontmatter(text, file);
   const present = !fm.diagnostics.some((x) => x.code === 'no-frontmatter');
@@ -143,6 +168,7 @@ function frontmatterOf(text: string, file: string): XFrontmatter {
     errors: fm.diagnostics.filter((x) => x.code === 'frontmatter-syntax' && /^unterminated frontmatter/.test(x.message)).map((x) => ({ message: x.message, line: x.line ?? null })),
     duplicates: fm.diagnostics.filter((x) => x.code === 'duplicate-key').map((x) => ({ key: /"([^"]+)"/.exec(x.message)?.[1] ?? '', line: x.line ?? null })),
     notYaml: present ? notYamlOf(text) : [],
+    commentCut: present ? commentCutOf(text) : null,
   };
 }
 
@@ -261,7 +287,7 @@ export async function extract(inp: ExtractInput): Promise<XModel> {
       const fm = text.startsWith('---') ? parseFrontmatter(text, abs(rel)) : null;
       const at = fm?.data['allowed-tools'];
       const { toolList } = await import('./skill.mts');
-      x.commands.push({ ...base(rel), frontmatter: fm ? frontmatterOf(text, abs(rel)) : { present: false, errors: [], duplicates: [], notYaml: [] }, allowedTools: tools(toolList(at)), shell: shellOf(fm ? text.split('\n').slice(fm.bodyOffset - 1).join('\n') : text).map((s) => ({ ...s, line: s.line + (fm ? fm.bodyOffset - 1 : 0) })), hiddenCharLine: hiddenLine(text) });
+      x.commands.push({ ...base(rel), frontmatter: fm ? frontmatterOf(text, abs(rel)) : { present: false, errors: [], duplicates: [], notYaml: [], commentCut: null }, allowedTools: tools(toolList(at)), shell: shellOf(fm ? text.split('\n').slice(fm.bodyOffset - 1).join('\n') : text).map((s) => ({ ...s, line: s.line + (fm ? fm.bodyOffset - 1 : 0) })), hiddenCharLine: hiddenLine(text) });
       continue;
     }
     if (!loaded) continue;                 // configuration nothing loads from here: listed, not extracted

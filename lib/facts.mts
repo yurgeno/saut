@@ -38,6 +38,18 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS_KEYS = new Set(['name', 'description', 'when_to_use', 'allowed-tools', 'disallowed-tools', 'disable-model-invocation', 'user-invocable', 'context', 'agent', 'paths', 'model', 'shell', 'hooks', 'argument-hint', 'effort', 'tools', 'disallowedTools', 'mcpServers', 'permissionMode', 'initialPrompt', 'maxTurns', 'skills', 'memory', 'background', 'isolation', 'color', 'metadata', 'license', 'compatibility', 'version']);
 // A subagent Claude Code reads from a project folder; a plugin's agents take their name from the file (run with 2.1.331)
 const PROJECT_AGENT = /(?:^|\/)\.claude\/agents\//;
+// What each harness that loads the file does when the frontmatter loses its description (probes 2026-12-02,
+// A0 §4a). Codex reads subagents from TOML, so for a Markdown subagent only Claude Code is concerned.
+function lostDescription(s: { file: string; loads: XLoad[] }, agent: boolean): { h: string; loads: XLoad[]; what: string }[] {
+  return [CC, CX].flatMap((h) => {
+    const loads = s.loads.filter((l) => l.harness === h);
+    if (!loads.length || (agent && h === CX)) return [];
+    const what = h === CX ? 'Codex does not load this skill'
+      : !agent ? 'Claude Code lists the skill without its description (a project skill under the first line of its body, a plugin skill only as a slash command)'
+      : PROJECT_AGENT.test(s.file) ? 'Claude Code does not load this subagent' : 'Claude Code loads the subagent without its description, as "Agent from <plugin> plugin"';
+    return [{ h, loads, what }];
+  });
+}
 const CC_CAPS = JSON.parse(readFileSync(path.join(HERE, 'harnesses', 'claude-code.json'), 'utf8')) as { builtinTools: string[]; legacyTools: string[] };
 const A0 = 'loader tables A0';
 const SPEC = 'https://agentskills.io/specification';
@@ -90,11 +102,19 @@ export const FACTS: FactRule[] = [
     run: (m) => m.skills!.filter((s) => !s.frontmatter.present && s.loads.some((l) => l.harness === CX)).map((s) => ({ file: s.file, line: 1, loads: s.loads, message: 'SKILL.md does not start with a frontmatter block, so Codex skips the skill' })) },
   { id: 'frontmatter-syntax', claim: 'The frontmatter block is never closed with `---`, so no key in it is read as frontmatter.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents', 'commands'], severity: 'medium', status: 'candidate', source: SPEC,
     run: (m) => [...m.skills!, ...m.agents!, ...m.commands!].flatMap((s) => s.frontmatter.errors.slice(0, 1).map((e) => ({ file: s.file, line: e.line, loads: s.loads, message: e.message }))) },
-  { id: 'frontmatter-not-yaml', claim: 'A line in the frontmatter is not valid YAML (a line at column 0 that is not a key, or a `: ` in a line that continues an unquoted value), so Claude Code loses the description: a project subagent does not load, a plugin subagent loads as "Agent from <plugin> plugin", a skill is listed without its description.', evidence: 'E1', harnesses: [CC], inputs: ['skills', 'agents'], severity: 'medium', status: 'candidate', source: `${A0} §4a (probe 2026-12-02, Claude Code 2.1.332)`,
-    run: (m) => [...m.skills!.map((s) => ({ s, what: 'Claude Code lists the skill without its description (a project skill under the first line of its body, a plugin skill only as a slash command)' })),
-      ...m.agents!.map((s) => ({ s, what: PROJECT_AGENT.test(s.file) ? 'Claude Code does not load this subagent' : 'Claude Code loads the subagent without its description, as "Agent from <plugin> plugin"' }))]
-      .filter(({ s }) => s.frontmatter.notYaml.length && s.loads.some((l) => l.harness === CC))
-      .map(({ s, what }) => ({ file: s.file, line: s.frontmatter.notYaml[0].line, loads: s.loads, message: `${s.frontmatter.notYaml[0].message}; ${what}. Indent the lines under the key and quote the value, or use a \`>\` block` })) },
+  { id: 'frontmatter-not-yaml', claim: 'A line in the frontmatter is not valid YAML (a line at column 0 that is not a key, or a `: ` in a line that continues an unquoted value), so the harness loses the description: in Claude Code a project subagent does not load, a plugin subagent loads as "Agent from <plugin> plugin", a skill is listed without its description; Codex does not load the skill.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents'], severity: 'medium', status: 'candidate', source: `${A0} §4a (probes 2026-12-02, Claude Code 2.1.332, Codex 0.172.0)`,
+    run: (m) => [...m.skills!.map((s) => ({ s, agent: false })), ...m.agents!.map((s) => ({ s, agent: true }))]
+      .filter(({ s }) => s.frontmatter.notYaml.length)
+      .flatMap(({ s, agent }) => lostDescription(s, agent).map(({ h, loads, what }) => ({ file: s.file, line: s.frontmatter.notYaml[0].line, loads, harnesses: [h], message: `${s.frontmatter.notYaml[0].message}; ${what}. Indent the lines under the key and quote the value, or use a \`>\` block` }))) },
+  { id: 'description-comment-cut', claim: 'An unquoted `description` contains ` #` or starts with `#`, which YAML reads as the start of a comment, so the harness reads only the text before it; with nothing left the description is missing (a project subagent does not load in Claude Code, a Codex skill does not load).', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents'], severity: 'medium', status: 'candidate', source: `${A0} §4a (probes 2026-12-02, Claude Code 2.1.332, Codex 0.172.0)`,
+    run: (m) => [...m.skills!.map((s) => ({ s, agent: false })), ...m.agents!.map((s) => ({ s, agent: true }))]
+      .filter(({ s }) => s.frontmatter.commentCut)
+      .flatMap(({ s, agent }) => {
+        const c = s.frontmatter.commentCut!, lost = lostDescription(s, agent);
+        if (!c.kept) return lost.map(({ h, loads, what }) => ({ file: s.file, line: c.line, loads, harnesses: [h], message: `the description starts with "#", so YAML reads it as a comment and the description is empty; ${what}. Quote the value or use a \`>\` block` }));
+        const kept = c.kept.length > 60 ? `${c.kept.slice(0, 57)}...` : c.kept;
+        return lost.length ? [{ file: s.file, line: c.line, loads: lost.flatMap((x) => x.loads), harnesses: lost.map((x) => x.h), severity: 'low' as const, message: `the description is cut at " #": the harness reads only "${kept}". Quote the value or use a \`>\` block` }] : [];
+      }) },
   { id: 'duplicate-key', kind: 'note', claim: 'A frontmatter key the harness reads appears twice; YAML keeps one of the values.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents', 'commands'], severity: 'low', status: 'candidate', source: 'YAML 1.2',
     run: (m) => [...m.skills!, ...m.agents!, ...m.commands!].flatMap((s) => s.frontmatter.duplicates.filter((d) => HARNESS_KEYS.has(d.key)).map((d) => ({ file: s.file, line: d.line, loads: s.loads, message: `key "${d.key}" appears more than once` }))) },
   // skills: what a harness does without a description is not in the loader tables yet (a probe is open)

@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadModel } from '../lib/loading.mts';
+import { append } from '../lib/util.mts';
 
 async function tree(files, links = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-load-'));
@@ -144,4 +145,13 @@ test('a plugin manifest with a component path without "./" is rejected: nothing 
   assert.equal(bad('commands/c.md', 'claude-code'), 'never');
   const good = await whens({ '.claude-plugin/plugin.json': '{"name":"p","skills":"./trading-signals"}', 'trading-signals/sig/SKILL.md': sk });
   assert.equal(good('trading-signals/sig/SKILL.md', 'claude-code'), 'on-install');
+});
+
+test('a list past the call-argument limit is appended without overflowing the stack', () => {
+  // the file walk and the diagnostic lists append this way: a 544k-file repository overflowed `push(...list)`
+  const big = Array.from({ length: 300_000 }, (_, i) => i);
+  assert.throws(() => [].push(...big), RangeError);
+  const out = append([1], big);
+  assert.equal(out.length, 300_001);
+  assert.equal(out.at(-1), 299_999);
 });

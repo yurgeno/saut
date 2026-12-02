@@ -22,7 +22,7 @@ import { newResultsDir } from './bench/results.mts';
 import { startStudio } from './studio/server.mts';
 import type { BenchResult } from './bench/types.mts';
 import type { AgentArtifact, Artifact, Budgets, CostLine, Diagnostic, HarnessCaps, ToolRegistry } from './types.mts';
-import { c, count, exists, fail, isDir, readText, rel, shownText, toJson } from './util.mts';
+import { append, c, count, exists, fail, isDir, readText, rel, shownText, toJson } from './util.mts';
 import type { Fetched } from './remote.mts';
 import { scanWorkspace, type Surface } from './workspace.mts';
 import { liveFindings, unitsOf, type Unit } from './copies.mts';
@@ -148,13 +148,13 @@ export async function runLint(targets: string[], opts: Opts): Promise<{ diagnost
       ds.push(...lintWiring(a, taut));
     }
     ds.push(...lintGuidance(a, { harnesses, local, taut, sandboxed }));
-    diagnostics.push(...toFileLines(ds, a));
+    append(diagnostics, toFileLines(ds, a));
   }
-  if (dep) diagnostics.push(...lintModelTiers(dep, harnesses, local));
+  if (dep) append(diagnostics, lintModelTiers(dep, harnesses, local));
   // the rest of the agent workspace: hooks, MCP, settings, instructions, commands, manifests, code
   const roots = taut ? [taut.packRoot] : (targets.length ? targets : ['.']);
   const ws = opts.noWorkspace ? { surfaces: [] as Surface[], diagnostics: [] as Diagnostic[] } : await scanWorkspace(roots);
-  diagnostics.push(...ws.diagnostics);
+  append(diagnostics, ws.diagnostics);
   const surfaced = new Set(ws.surfaces.map((s) => s.path));
   const ignoredNow = ignored.filter((p) => !surfaced.has(p));
   let scanNote: string | null = null;
@@ -162,7 +162,7 @@ export async function runLint(targets: string[], opts: Opts): Promise<{ diagnost
   if (opts.scan) {
     const target = taut ? taut.packRoot : path.resolve(targets[0] ?? '.');
     const r = await scan(target, { scanner: opts.scanner });
-    diagnostics.push(...r.diagnostics);
+    append(diagnostics, r.diagnostics);
     scanNote = r.note; scanners = r.ran;
   }
   // v2: with a loading model, the rules with a passport (lib/facts.mts) produce the facts; what the
@@ -181,7 +181,7 @@ export async function runLint(targets: string[], opts: Opts): Promise<{ diagnost
     const fixes = gated.diagnostics.filter((x) => x.autofix && FACT_IDS.has(x.code));
     const facts = runFacts(xm).map((f) => { const o = fixes.find((x) => x.code === f.code && path.resolve(x.path) === path.resolve(f.path)); return o ? { ...f, autofix: o.autofix } : f; });
     diagnostics.length = 0;
-    diagnostics.push(...kept, ...facts);
+    append(append(diagnostics, kept), facts);
   }
   // saut.json suppressions: marked, not dropped; a stale one is reported
   const suppressions = await loadSuppressions(taut ? taut.packRoot : path.resolve(targets[0] ?? '.'));

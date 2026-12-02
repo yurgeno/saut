@@ -5,15 +5,31 @@ versions are [semantic](https://semver.org/) and each release is tagged.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
 ### Added
 
-- `frontmatter-not-yaml` (fact, Claude Code, medium): a line in the frontmatter that is not valid
-  YAML. Two forms: a line at column 0 that is not a key, a list item or a comment (an `<example>`
-  block written flush left in a description), and a `: ` in a line that continues an unquoted value.
-  Checked with Claude Code 2.1.332: a project subagent with such a line does not load, a plugin
-  subagent loads as "Agent from <plugin> plugin", a project skill is listed under the first line of
-  its body and a plugin skill is offered only as a slash command. A single-line unquoted value with
-  `: ` is read as text and is not this fact.
+- `frontmatter-not-yaml` (fact, Claude Code and Codex, medium): a line in the frontmatter that is
+  not valid YAML. Two forms: a line at column 0 that is not a key, a list item or a comment (an
+  `<example>` block written flush left in a description), and a `: ` in a line that continues an
+  unquoted value. Checked with Claude Code 2.1.332: a project subagent with such a line does not
+  load, a plugin subagent loads as "Agent from <plugin> plugin", a project skill is listed under the
+  first line of its body and a plugin skill is offered only as a slash command. Checked with Codex
+  0.172.0: the skill does not load (`failed to load skill … invalid YAML`). A single-line unquoted
+  value with `: ` is read as text by both and is not this fact. Measured before the release on 30
+  random and 60 searched repositories: 17 of 17 facts confirmed by a run, 15 of 17 a real problem.
+- `description-comment-cut` (fact, Claude Code and Codex, medium): an unquoted `description` with
+  ` #` in it (often an issue number such as `#12`) is cut there, because YAML reads the rest as a
+  comment; both harnesses read only the text before it (low). A description that starts with `#` is
+  empty: Claude Code does not load a project subagent, shows a plugin subagent as "Agent from
+  <plugin> plugin" and lists a skill without its description, and Codex does not load the skill
+  (medium). `C#` without a space before `#` is text.
+
+### Fixed
+
+- A scan of a very large repository (over about 120 thousand files under one folder) stopped with
+  `RangeError: Maximum call stack size exceeded`. The file walk and the diagnostic lists no longer
+  pass a whole list as call arguments.
 
 ## [0.11.1] - 2026-12-02
 
@@ -198,6 +214,8 @@ findings went from 491 to 394. Every difference is one of the classes above; sub
 `no-allowlist` findings are unchanged apart from three descriptive phrases no longer read as
 requests.
 
+[Unreleased]: https://github.com/yurgeno/saut/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/yurgeno/saut/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/yurgeno/saut/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/yurgeno/saut/releases/tag/v0.11.0
 [0.10.0]: https://github.com/yurgeno/saut/releases/tag/v0.10.0

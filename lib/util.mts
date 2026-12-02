@@ -7,6 +7,12 @@ import process from 'node:process';
 export class SautError extends Error {}
 export function fail(msg: string): never { throw new SautError(msg); }
 
+// push every item of `items` onto `into`; `into.push(...items)` overflows the stack past ~120k items
+export function append<T>(into: T[], items: Iterable<T>): T[] {
+  for (const x of items) into.push(x);
+  return into;
+}
+
 export const exists = (p: string) => fs.access(p).then(() => true, () => false);
 
 // Every read of a file SAUT did not write goes through here: a skill body, a referenced

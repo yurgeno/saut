@@ -288,7 +288,7 @@ test('with the loading model, the report says what the setup adds from facts onl
   assert.ok(!labels.some((l) => /ask for changes|outside content/.test(l)), labels.join('; '));
 });
 
-test('frontmatter-not-yaml: the lines a run of Claude Code 2.1.332 could not read, and none it could', async () => {
+test('frontmatter-not-yaml: the lines runs of Claude Code 2.1.332 and Codex 0.172.0 could not read, and none they could', async () => {
   const fm = (name, desc) => `---\nname: ${name}\ndescription: ${desc}\nmodel: haiku\n---\nBody.\n`;
   const dir = await repo({
     '.claude-plugin/plugin.json': '{"name":"xp"}',
@@ -303,14 +303,42 @@ test('frontmatter-not-yaml: the lines a run of Claude Code 2.1.332 could not rea
     'agents/ok-wrapped.md': fm('w', 'Reviews code and\n  tests, line wrapped'),
     'skills/s1/SKILL.md': fm('s1', 'Formats tables.\n<example>\nuser: "format"\n</example>'),
     '.claude/agents/p1.md': fm('p1', 'Checks tests.\n<example>\nassistant: "I will use p1"\n</example>'),
+    '.agents/skills/k1/SKILL.md': fm('k1', 'Reviews code\n  and also tests: unit and e2e'),
+    '.agents/skills/ok-k3/SKILL.md': fm('k3', 'Reviews code when asked: review it'),
   });
   const f = facts((await runLint([dir], {})).diagnostics).filter((d) => d.code === 'frontmatter-not-yaml');
-  const by = Object.fromEntries(f.map((d) => [d.path.split('/').slice(-2).join('/'), d]));
-  assert.deepEqual(Object.keys(by).sort(), ['agents/a1.md', 'agents/a2.md', 'agents/a3.md', 'agents/a7.md', 'agents/p1.md', 's1/SKILL.md']);
-  assert.equal(by['agents/a1.md'].line, 4, 'the first line YAML cannot read');
-  assert.match(by['agents/a1.md'].message, /Agent from <plugin> plugin/);
-  assert.match(by['agents/p1.md'].message, /does not load this subagent/);
-  assert.match(by['s1/SKILL.md'].message, /without its description/);
-  assert.match(by['agents/a2.md'].message, /continues an unquoted value/);
+  const by = Object.fromEntries(f.map((d) => [`${d.path.split('/').slice(-2).join('/')}@${d.harness}`, d]));
+  assert.deepEqual(Object.keys(by).sort(), ['agents/a1.md@claude-code', 'agents/a2.md@claude-code', 'agents/a3.md@claude-code', 'agents/a7.md@claude-code', 'agents/p1.md@claude-code', 'k1/SKILL.md@codex', 's1/SKILL.md@claude-code', 's1/SKILL.md@codex']);
+  assert.match(by['k1/SKILL.md@codex'].message, /Codex does not load this skill/);
+  assert.match(by['s1/SKILL.md@codex'].message, /Codex does not load this skill/);
+  assert.equal(by['agents/a1.md@claude-code'].line, 4, 'the first line YAML cannot read');
+  assert.match(by['agents/a1.md@claude-code'].message, /Agent from <plugin> plugin/);
+  assert.match(by['agents/p1.md@claude-code'].message, /does not load this subagent/);
+  assert.match(by['s1/SKILL.md@claude-code'].message, /without its description/);
+  assert.match(by['agents/a2.md@claude-code'].message, /continues an unquoted value/);
   assert.ok(f.every((d) => d.severity === 'medium' && !d.note));
+});
+
+test('description-comment-cut: " #" and a leading "#" cut the description, as runs of Claude Code 2.1.332 and Codex 0.172.0 showed', async () => {
+  const fm = (name, desc) => `---\nname: ${name}\ndescription: ${desc}\n---\nBody.\n`;
+  const dir = await repo({
+    '.claude/agents/h1.md': fm('h1', 'Reviews code for issue #12 and more'),
+    '.claude/agents/h2.md': fm('h2', '#12 reviews code'),
+    '.claude/skills/s1/SKILL.md': fm('s1', 'Formats tables\n  for issue #7 and more'),
+    '.agents/skills/k1/SKILL.md': fm('k1', '#first a hash'),
+    '.claude/agents/ok-csharp.md': fm('c', 'Reviews C# and F# code'),
+    '.claude/agents/ok-quoted.md': fm('q', '"Reviews code for issue #12"'),
+    '.claude/agents/ok-block.md': fm('b', '>\n  Reviews code for issue #12'),
+    '.claude/agents/ok-hash-later.md': fm('l', 'Reviews code\nname2: v #x'),
+  });
+  const f = facts((await runLint([dir], {})).diagnostics).filter((d) => d.code === 'description-comment-cut');
+  const by = Object.fromEntries(f.map((d) => [`${d.path.split('/').slice(-2).join('/')}@${d.harness}`, d]));
+  assert.deepEqual(Object.keys(by).sort(), ['agents/h1.md@claude-code', 'agents/h2.md@claude-code', 'k1/SKILL.md@codex', 's1/SKILL.md@claude-code']);
+  assert.equal(by['agents/h1.md@claude-code'].severity, 'low');
+  assert.match(by['agents/h1.md@claude-code'].message, /reads only "Reviews code for issue"/);
+  assert.equal(by['s1/SKILL.md@claude-code'].line, 4);
+  assert.match(by['s1/SKILL.md@claude-code'].message, /reads only "Formats tables for issue"/);
+  assert.equal(by['agents/h2.md@claude-code'].severity, 'medium');
+  assert.match(by['agents/h2.md@claude-code'].message, /does not load this subagent/);
+  assert.match(by['k1/SKILL.md@codex'].message, /Codex does not load this skill/);
 });

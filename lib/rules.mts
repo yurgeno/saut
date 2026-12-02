@@ -250,8 +250,13 @@ export const RULES: Record<string, RuleInfo> = {
   },
   'frontmatter-not-yaml': {
     category: 'syntax', title: 'Frontmatter is not valid YAML',
-    why: 'Claude Code cannot read such a frontmatter and drops the description: a project subagent does not load, a plugin subagent and a skill lose their description, so the model does not know when to use them. A common cause is an `<example>` block written flush left inside a description.',
+    why: 'The harness cannot read such a frontmatter and drops the description. In Claude Code a project subagent does not load, a plugin subagent and a skill lose their description, so the model does not know when to use them; Codex does not load the skill. A common cause is an `<example>` block written flush left inside a description.',
     fix: 'Indent every line of a multi-line description under its key and quote it, or write it as a `>` block. Inside a `>` block, `user:` and `assistant:` lines are plain text.',
+  },
+  'description-comment-cut': {
+    category: 'syntax', title: 'Description cut by a YAML comment',
+    why: 'In an unquoted value, ` #` starts a YAML comment, so the harness reads only the text before it (an issue number like `#12` is a common cause). A description that starts with `#` is empty: in Claude Code a project subagent does not load and a plugin subagent or skill loses its description; Codex does not load the skill.',
+    fix: 'Quote the description, or write it as a `>` block. `C#` without a space before the `#` is read as text.',
   },
   'no-frontmatter': {
     category: 'syntax', title: 'No frontmatter',
