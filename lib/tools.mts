@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { loadHarnesses } from './caps.mts';
 import type { ToolCatalogServer, ToolRef, ToolRegistry } from './types.mts';
@@ -17,22 +18,33 @@ const MAX_STDOUT_CHARS = 4 * 1024 * 1024;
 interface CatalogServer { serverKey?: string; role?: string; tools?: string[]; command?: string; args?: string[]; env?: string[]; fixedEnv?: Record<string, string> }
 interface Catalog { servers?: Record<string, CatalogServer>; mcpServers?: Record<string, CatalogServer> }
 
+// A folder the search never enters: the home and temp folders and everything above them hold other
+// projects' files (a ~/.mcp.json, another scan's copy), not this target's catalog.
+function outside(dir: string): boolean {
+  return [os.homedir(), os.tmpdir()].some((b) => { const r = path.relative(dir, path.resolve(b)); return r === '' || !r.startsWith('..'); });
+}
+
 export async function findCatalog(start: string): Promise<string | null> {
-  // walk up from `start` looking for a TAUT catalog or a harness MCP config
-  let dir = path.resolve(start);
-  for (let i = 0; i < 8; i++) {
+  // From `start` up to its git root (8 levels at most, never into the home or temp folder or above):
+  // a TAUT catalog or a harness MCP config in that folder itself. The target itself is always read.
+  const first = path.resolve(start);
+  let dir = first;
+  for (let i = 0; i < 8 && (i === 0 || !outside(dir)); i++) {
     for (const cand of ['catalog/mcp.json', 'upe/catalog/mcp.json', '.mcp.json', 'opencode.json']) {
       const p = path.join(dir, cand);
       if (await exists(p)) return p;
     }
-    // TAUT packs keep the catalog under <project>/catalog — probe one level of subdirs
-    try {
-      for (const e of await fs.readdir(dir, { withFileTypes: true })) {
-        if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
-        const p = path.join(dir, e.name, 'catalog', 'mcp.json');
-        if (await exists(p)) return p;
-      }
-    } catch { /* unreadable */ }
+    // TAUT packs keep the catalog under <project>/catalog: one level of subfolders, of the target only
+    if (dir === first) {
+      try {
+        for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+          if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+          const p = path.join(dir, e.name, 'catalog', 'mcp.json');
+          if (await exists(p)) return p;
+        }
+      } catch { /* unreadable */ }
+    }
+    if (await exists(path.join(dir, '.git'))) break;
     const up = path.dirname(dir);
     if (up === dir) break;
     dir = up;

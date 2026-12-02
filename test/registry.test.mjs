@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadHarnesses, runnableHarnesses } from '../lib/caps.mts';
-import { buildRegistry, classifyTool, liveTools } from '../lib/tools.mts';
+import { buildRegistry, classifyTool, findCatalog, liveTools } from '../lib/tools.mts';
 import { parseToolRef, toolList } from '../lib/skill.mts';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { CATALOG } from './helpers.mjs';
 
 test('harness registry: every file validates, ids match, three runnable harnesses today', async () => {
@@ -67,4 +70,26 @@ test('every harness declares how a skill is invoked there, or says the question 
   assert.equal(hs.get('claude-code').skillInvocation, 'tool+slash');
   assert.ok(hs.get('codex').degradations.some((d) => d.id === 'CX-NO-SLASH-EXPANSION'),
     'the consequence is recorded as a degradation, with what it was measured against');
+});
+
+test('catalog search stays with the target: no sibling folders, not past the git root, not into the temp folder', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-catalog-'));
+  const put = async (rel, text = '{"mcpServers":{}}') => { await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true }); await fs.writeFile(path.join(root, rel), text); };
+  try {
+    await put('other/catalog/mcp.json');
+    await fs.mkdir(path.join(root, 'proj'), { recursive: true });
+    assert.equal(await findCatalog(path.join(root, 'proj')), null, "a sibling's catalog is not this target's");
+    await put('repo/.git/HEAD', 'ref: refs/heads/main\n');
+    await put('repo/skills/x/SKILL.md', '');
+    await put('.mcp.json');
+    assert.equal(await findCatalog(path.join(root, 'repo', 'skills', 'x')), null, 'the search stops at the git root');
+    await put('repo/.mcp.json');
+    assert.equal(await findCatalog(path.join(root, 'repo', 'skills', 'x')), path.join(root, 'repo', '.mcp.json'));
+    await put('pack/catalog/mcp.json');
+    await put('pack/skills/y/SKILL.md', '');
+    assert.equal(await findCatalog(path.join(root, 'pack', 'skills', 'y')), path.join(root, 'pack', 'catalog', 'mcp.json'), 'a pack without git: its own catalog above the skill');
+    await put('ws/team/catalog/mcp.json');
+    assert.equal(await findCatalog(path.join(root, 'ws')), path.join(root, 'ws', 'team', 'catalog', 'mcp.json'), 'one level of subfolders of the target');
+    assert.equal(await findCatalog(path.join(root, 'proj')), path.join(root, '.mcp.json'), 'without git it walks up, but stops below the temp folder');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

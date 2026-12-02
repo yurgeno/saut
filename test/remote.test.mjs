@@ -9,6 +9,12 @@ import { pathToFileURL } from 'node:url';
 import { run, saut } from './helpers.mjs';
 import { isRemoteTarget, parseRemote } from '../lib/remote.mts';
 
+// The leftover checks list saut-remote-* in the temp folder. node --test runs the other suite
+// files (and any other saut on the machine) at the same time, and their fetched copies would show
+// up here, so this file and the saut processes it starts use a temp folder of their own.
+process.env.TMPDIR = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-rtest-'));
+test.after(() => fs.rm(process.env.TMPDIR, { recursive: true, force: true }));
+
 const SKILL = (name, extra = '') => `---\nname: ${name}\ndescription: Reviews a diff for one thing; use when asked to review.\nallowed-tools: Read, Grep\ndisable-model-invocation: true\n${extra}---\n\nRead the diff and report.\n`;
 
 async function makeRepo() {
@@ -190,7 +196,7 @@ test('saut report on a repository URL: Markdown, HTML and JSON from one scan; ex
     assert.match(md.stdout, /## Other harnesses/);
     assert.doesNotMatch(md.stdout, / — /, 'plain prose: no dash between fact and advice');
     const cx = await saut(['report', repo.url, '--view', 'codex']);
-    assert.match(cx.stdout, /^Harness: \*\*OpenAI Codex CLI\*\*\./m);
+    assert.match(cx.stdout, /^Harness: \*\*OpenAI Codex CLI\*\*\./m, `exit ${cx.code}: ${cx.stderr}`);
     assert.equal((await saut(['report', repo.url, '--view', 'nope'])).code, 2, 'an unknown view is a usage error');
     assert.doesNotMatch(md.stdout, /saut-remote-(?!src-)/, 'no throwaway path');
 

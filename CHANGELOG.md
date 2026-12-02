@@ -3,6 +3,16 @@
 All notable changes to SAUT. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions are [semantic](https://semver.org/) and each release is tagged.
 
+## [0.11.1] - 2026-12-02
+
+### Fixed
+
+- The MCP catalog search stays with the target. It looked in sibling folders of every folder above
+  the target, so a scan could take another project's `catalog/mcp.json` or `~/.mcp.json`, and stop
+  when that folder was removed during the scan. Now it reads the target, its subfolders one level
+  down and the folders above it up to the git root, and never the home or temp folder or above.
+- The changelog for 0.11.0 has one heading; the first part of that release is a subsection.
+
 ## [0.11.0] - 2026-11-26
 
 ### Added
@@ -81,7 +91,10 @@ versions are [semantic](https://semver.org/) and each release is tagged.
   `missing-name` for Claude Code subagents; `description-too-long` is the 1,536-character listing cut.
 - The Studio keeps every rule as before (`--no-loading`) until its v2 view.
 
-## [0.11.0] - 2026-11-15
+### First part of this release: facts and signals
+
+Work done before the loading model. Signals and `live: false` still apply with `--no-loading` and
+to observations; with the loading model, the sections above decide what counts.
 
 A review of the reports for 50 public repositories (376 findings judged against the files: would
 the maintainer accept it?) found that 9 % of the high findings held as written. Most wrong findings
@@ -90,7 +103,7 @@ release separates what is read off a file from what is inferred, and fixes each 
 found there. Every finding the review judged a real problem is still reported, as a fact or a
 signal, except one whose only evidence was a misread `!`.
 
-### Added
+#### Added
 
 - **Facts and signals.** A finding inferred from wording or code patterns is a *signal*: listed
   apart with the line it rests on, never high, not counted in totals, per-harness counts or the
@@ -98,7 +111,7 @@ signal, except one whose only evidence was a misread `!`.
 - **Tests and examples are not counted.** Findings in `test/`, `fixtures/`, `examples/`,
   `samples/`, `demo/` and similar folders carry `live: false` and are shown apart (`notLive`).
 
-### Changed
+#### Changed
 
 - `no-allowlist` (subagent without `tools:`) is low; what its text asks for stays as evidence.
 - `model-invocable-writer` is low: a fact when a tool list pre-approves a writing tool, a signal
@@ -132,7 +145,7 @@ signal, except one whose only evidence was a misread `!`.
 - A SKILL.md without frontmatter outside a `skills/` folder is an info note; a SKILL.md that holds
   only a path (a symlink checked out as a file) is skipped.
 
-### Fixed
+#### Fixed
 
 - An `.mcp.json` with `env` as an object (the Claude Code format) stopped the whole scan.
 - A referenced file that cannot be read no longer stops the report (it is left out of the cost).
@@ -173,6 +186,7 @@ findings went from 491 to 394. Every difference is one of the classes above; sub
 `no-allowlist` findings are unchanged apart from three descriptive phrases no longer read as
 requests.
 
+[0.11.1]: https://github.com/yurgeno/saut/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/yurgeno/saut/releases/tag/v0.11.0
 [0.10.0]: https://github.com/yurgeno/saut/releases/tag/v0.10.0
 

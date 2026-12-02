@@ -171,8 +171,9 @@ to the repository root.
 
 **MCP catalog.** To judge `mcp__server__tool` names SAUT needs a catalog: a TAUT
 `catalog/mcp.json` (`servers.<id>.{serverKey, role, tools[]}`), a `.mcp.json` or an
-`opencode.json`. It is auto-detected up the tree from the first target; pass `--catalog` to be
-explicit. Without a catalog, MCP names are not judged. `--live` spawns each server and asks it
+`opencode.json`. It is auto-detected from the first target: in the target, in its subfolders one
+level down, and in the folders above it up to its git root (never in the home or temp folder or
+above them); pass `--catalog` to be explicit. Without a catalog, MCP names are not judged. `--live` spawns each server and asks it
 for `tools/list` (values of environment variables never leave your machine).
 
 **Exit codes:** `0` clean / within budget / bench passed · `1` findings (with a loading model: a medium
