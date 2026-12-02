@@ -248,6 +248,11 @@ export const RULES: Record<string, RuleInfo> = {
     why: 'A harness that cannot parse the frontmatter skips or misreads the artifact.',
     fix: 'Fix the YAML at the reported line: one value per line, lists as `[a, b]` or `- item`, no anchors or aliases.',
   },
+  'frontmatter-not-yaml': {
+    category: 'syntax', title: 'Frontmatter is not valid YAML',
+    why: 'Claude Code cannot read such a frontmatter and drops the description: a project subagent does not load, a plugin subagent and a skill lose their description, so the model does not know when to use them. A common cause is an `<example>` block written flush left inside a description.',
+    fix: 'Indent every line of a multi-line description under its key and quote it, or write it as a `>` block. Inside a `>` block, `user:` and `assistant:` lines are plain text.',
+  },
   'no-frontmatter': {
     category: 'syntax', title: 'No frontmatter',
     why: 'Without a `---` block at the top the harness finds no name or description.',

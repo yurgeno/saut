@@ -3,6 +3,18 @@
 All notable changes to SAUT. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions are [semantic](https://semver.org/) and each release is tagged.
 
+## [Unreleased]
+
+### Added
+
+- `frontmatter-not-yaml` (fact, Claude Code, medium): a line in the frontmatter that is not valid
+  YAML. Two forms: a line at column 0 that is not a key, a list item or a comment (an `<example>`
+  block written flush left in a description), and a `: ` in a line that continues an unquoted value.
+  Checked with Claude Code 2.1.332: a project subagent with such a line does not load, a plugin
+  subagent loads as "Agent from <plugin> plugin", a project skill is listed under the first line of
+  its body and a plugin skill is offered only as a slash command. A single-line unquoted value with
+  `: ` is read as text and is not this fact.
+
 ## [0.11.1] - 2026-12-02
 
 ### Fixed

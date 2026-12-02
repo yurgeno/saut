@@ -287,3 +287,30 @@ test('with the loading model, the report says what the setup adds from facts onl
   assert.ok(labels.includes('Can be started by the model without being asked'));
   assert.ok(!labels.some((l) => /ask for changes|outside content/.test(l)), labels.join('; '));
 });
+
+test('frontmatter-not-yaml: the lines a run of Claude Code 2.1.332 could not read, and none it could', async () => {
+  const fm = (name, desc) => `---\nname: ${name}\ndescription: ${desc}\nmodel: haiku\n---\nBody.\n`;
+  const dir = await repo({
+    '.claude-plugin/plugin.json': '{"name":"xp"}',
+    'agents/a1.md': fm('a1', 'Reviews code. Examples:\n<example>\nContext: the user wrote code\nuser: "review it"\n</example>'),
+    'agents/a2.md': fm('a2', 'Reviews code. Examples:\n  <example>\n  user: "review it"\n  </example>'),
+    'agents/a3.md': fm('a3', 'Reviews code.\nMore prose at column zero'),
+    'agents/a7.md': fm('a7', 'Reviews code\n  and also tests: unit and e2e'),
+    'agents/ok-key.md': fm('k', 'Reviews code.\nContext: a second key that YAML accepts'),
+    'agents/ok-quoted.md': fm('q', '"Reviews code. Example: user: review it"'),
+    'agents/ok-colon.md': fm('c', 'Reviews code. Use when: the user asks'),
+    'agents/ok-block.md': fm('b', '>\n  Reviews code.\n  <example>\n  user: "review it"\n  </example>'),
+    'agents/ok-wrapped.md': fm('w', 'Reviews code and\n  tests, line wrapped'),
+    'skills/s1/SKILL.md': fm('s1', 'Formats tables.\n<example>\nuser: "format"\n</example>'),
+    '.claude/agents/p1.md': fm('p1', 'Checks tests.\n<example>\nassistant: "I will use p1"\n</example>'),
+  });
+  const f = facts((await runLint([dir], {})).diagnostics).filter((d) => d.code === 'frontmatter-not-yaml');
+  const by = Object.fromEntries(f.map((d) => [d.path.split('/').slice(-2).join('/'), d]));
+  assert.deepEqual(Object.keys(by).sort(), ['agents/a1.md', 'agents/a2.md', 'agents/a3.md', 'agents/a7.md', 'agents/p1.md', 's1/SKILL.md']);
+  assert.equal(by['agents/a1.md'].line, 4, 'the first line YAML cannot read');
+  assert.match(by['agents/a1.md'].message, /Agent from <plugin> plugin/);
+  assert.match(by['agents/p1.md'].message, /does not load this subagent/);
+  assert.match(by['s1/SKILL.md'].message, /without its description/);
+  assert.match(by['agents/a2.md'].message, /continues an unquoted value/);
+  assert.ok(f.every((d) => d.severity === 'medium' && !d.note));
+});

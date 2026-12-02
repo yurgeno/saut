@@ -22,7 +22,7 @@ export interface XLoad { harness: string; when: string }
 
 interface XBase { file: string; abs: string; loads: XLoad[] }
 export interface XTool { raw: string; base: string; mcp: boolean }
-export interface XFrontmatter { present: boolean; errors: { message: string; line: number | null }[]; duplicates: { key: string; line: number | null }[] }
+export interface XFrontmatter { present: boolean; errors: { message: string; line: number | null }[]; duplicates: { key: string; line: number | null }[]; notYaml: { message: string; line: number }[] }
 export interface XShell { cmd: string; line: number }
 export interface XSkill extends XBase {
   name: string | null; description: string | null; descriptionLine: number | null; descriptionChars: number;
@@ -92,6 +92,48 @@ function shellOf(text: string): XShell[] {
   return out;
 }
 const tools = (refs: { raw: string; base: string; mcp: unknown }[] | null): XTool[] | null => refs ? refs.map((t) => ({ raw: t.raw, base: t.base, mcp: !!t.mcp })) : null;
+// Two lines no YAML parser accepts and Claude Code does not recover from (checked with Claude Code
+// 2.1.332, the subagent or skill loses its description): a line at column 0 that is not a key, a
+// list item or a comment (an `<example>` block written flush left), and a `: ` in a line that
+// continues an unquoted value (`user: "…"` inside an indented example). A single-line unquoted
+// value with `: ` is accepted: Claude Code reads it as text.
+const FM_KEY = /^([A-Za-z0-9_.\-/]+|"[^"]+"|'[^']+'):(?:\s|$)/;
+function notYamlOf(text: string): { message: string; line: number }[] {
+  const raw = text.split(/\r?\n/);
+  if (raw[0] !== '---') return [];
+  const out: { message: string; line: number }[] = [];
+  let plain = false;         // the current top-level value is unquoted text that may continue below
+  let open: string | null = null;   // a quoted value not closed on its line: its continuation is not checked
+  let block = false;         // a `|` or `>` block: its lines are text
+  for (let i = 1; i < raw.length && raw[i] !== '---' && raw[i] !== '...'; i++) {
+    const l = raw[i];
+    if (!l.trim() || /^\s*#/.test(l)) continue;
+    const flush = !/^\s/.test(l);
+    if (open) { if (flush && !l.includes(open)) continue; if (l.includes(open)) { open = null; continue; } continue; }
+    if (flush) {
+      const m = FM_KEY.exec(l);
+      if (m) {
+        const v = l.slice(m[0].length).trim();
+        block = /^[>|][+-]?\d?\s*(#.*)?$/.test(v);
+        const q = /^["']/.exec(v)?.[0] ?? null;
+        open = q && !(v.length > 1 && v.endsWith(q)) ? q : null;
+        plain = !!v && !block && !q && !/^[[{&*!]/.test(v);
+        continue;
+      }
+      if (l.startsWith('- ')) { plain = false; block = false; continue; }
+      out.push({ line: i + 1, message: `line ${i + 1} (\`${l.trim().slice(0, 40)}\`) is not a key: written flush left, it ends the frontmatter's YAML` });
+      plain = false; block = false;
+      continue;
+    }
+    if (block) continue;
+    if (plain && (/:\s/.test(l) || /:\s*$/.test(l))) {
+      out.push({ line: i + 1, message: `line ${i + 1} continues an unquoted value and has ": " in it (\`${l.trim().slice(0, 40)}\`), which YAML does not allow there` });
+      plain = false;
+    }
+  }
+  return out;
+}
+
 function frontmatterOf(text: string, file: string): XFrontmatter {
   const fm = parseFrontmatter(text, file);
   const present = !fm.diagnostics.some((x) => x.code === 'no-frontmatter');
@@ -100,6 +142,7 @@ function frontmatterOf(text: string, file: string): XFrontmatter {
     // SAUT parses a subset of YAML: only an unclosed block is certain; other parse errors may be valid YAML
     errors: fm.diagnostics.filter((x) => x.code === 'frontmatter-syntax' && /^unterminated frontmatter/.test(x.message)).map((x) => ({ message: x.message, line: x.line ?? null })),
     duplicates: fm.diagnostics.filter((x) => x.code === 'duplicate-key').map((x) => ({ key: /"([^"]+)"/.exec(x.message)?.[1] ?? '', line: x.line ?? null })),
+    notYaml: present ? notYamlOf(text) : [],
   };
 }
 
@@ -218,7 +261,7 @@ export async function extract(inp: ExtractInput): Promise<XModel> {
       const fm = text.startsWith('---') ? parseFrontmatter(text, abs(rel)) : null;
       const at = fm?.data['allowed-tools'];
       const { toolList } = await import('./skill.mts');
-      x.commands.push({ ...base(rel), frontmatter: fm ? frontmatterOf(text, abs(rel)) : { present: false, errors: [], duplicates: [] }, allowedTools: tools(toolList(at)), shell: shellOf(fm ? text.split('\n').slice(fm.bodyOffset - 1).join('\n') : text).map((s) => ({ ...s, line: s.line + (fm ? fm.bodyOffset - 1 : 0) })), hiddenCharLine: hiddenLine(text) });
+      x.commands.push({ ...base(rel), frontmatter: fm ? frontmatterOf(text, abs(rel)) : { present: false, errors: [], duplicates: [], notYaml: [] }, allowedTools: tools(toolList(at)), shell: shellOf(fm ? text.split('\n').slice(fm.bodyOffset - 1).join('\n') : text).map((s) => ({ ...s, line: s.line + (fm ? fm.bodyOffset - 1 : 0) })), hiddenCharLine: hiddenLine(text) });
       continue;
     }
     if (!loaded) continue;                 // configuration nothing loads from here: listed, not extracted
