@@ -5,6 +5,14 @@ versions are [semantic](https://semver.org/) and each release is tagged.
 
 ## [Unreleased]
 
+### Changed
+
+- On a TAUT pack, what the older rules infer from wording or code is an observation, as it already
+  is everywhere else: shown with `--observations`, never counted and not in the report. Before, a
+  pack showed these as findings up to medium. The wiring checks against the pack's catalog
+  (`taut-*`) stay findings. The output says so and points to the compiled workspace, where the
+  facts are read.
+
 ## [0.12.1] - 2026-12-02
 
 ### Fixed

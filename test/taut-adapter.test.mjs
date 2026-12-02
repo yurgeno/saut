@@ -79,3 +79,33 @@ test('--no-taut lints a TAUT pack as plain skills', { skip }, async () => {
   assert.equal(taut, null);
   assert.equal(note, null);
 });
+
+test('on a pack the wiring checks are findings and what the older rules infer is an observation', { skip }, async () => {
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-taut-obs-'));
+  await fs.cp(PACK, tmp, { recursive: true });
+  await fs.mkdir(path.join(tmp, 'skills', 'fx-readonly'));
+  // a read-only promise with a bare Bash (an older rule reads the wording) and an agent the catalog lacks (wiring)
+  await fs.writeFile(path.join(tmp, 'skills', 'fx-readonly', 'SKILL.md'), `---
+name: fx-readonly
+description: Read-only check of the repository; it never changes a file. Invoke: fx-readonly.
+allowed-tools: [Read, Bash]
+metadata:
+  taut:
+    agents: [no-such-agent]
+---
+Run the checks and report.
+`);
+  try {
+    const { diagnostics, loadingNote } = await runLint([tmp], { _: [], taut: engine, deployment: 'fxdep' });
+    const mine = diagnostics.filter((d) => d.path.includes('fx-readonly'));
+    const wiring = mine.find((d) => d.code === 'taut-agent-missing');
+    assert.ok(wiring && !wiring.observation, 'the wiring check stays a finding');
+    const inferred = mine.filter((d) => !d.code.startsWith('taut-'));
+    assert.ok(inferred.length, 'the older rules still say something');
+    assert.ok(inferred.every((d) => d.observation), inferred.filter((d) => !d.observation).map((d) => d.code).join(', '));
+    assert.ok(diagnostics.every((d) => d.observation || d.code.startsWith('taut-') || d.code === 'load-failed'));
+    assert.match(loadingNote, /observations/);
+  } finally { await fs.rm(tmp, { recursive: true, force: true }); }
+});

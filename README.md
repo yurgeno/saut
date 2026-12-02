@@ -278,6 +278,10 @@ registry), the adapter switches on:
   must be carried by a catalog server, `repos` must be in the deployment's repo map,
   `requires` must be a gate the engine knows, `role` one it consumes, and no two skills may
   claim the same role;
+- the findings are the wiring checks. A pack is a source and not what a harness loads, so the
+  rules that read facts off loaded files do not run on it, and what the older rules infer from
+  wording is an observation (`--observations`). Lint the compiled workspace to see what the
+  harness loads;
 - the matrix uses the engine's own adapter records (allowlist semantics, degradations);
 - `saut passport` adds `compiled`: for every harness the target path, byte size, token estimate
   and recorded degradations of the exact artifact the installer writes; `saut preview` prints

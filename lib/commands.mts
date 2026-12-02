@@ -182,6 +182,13 @@ export async function runLint(targets: string[], opts: Opts): Promise<{ diagnost
     const facts = runFacts(xm).map((f) => { const o = fixes.find((x) => x.code === f.code && path.resolve(x.path) === path.resolve(f.path)); return o ? { ...f, autofix: o.autofix } : f; });
     diagnostics.length = 0;
     append(append(diagnostics, kept), facts);
+  } else if (taut) {
+    // A TAUT pack is a source, not what a harness loads, so there is no loading model and no fact rule runs.
+    // What is certain here is the wiring checked against the pack's catalog; what the older rules infer from
+    // wording is an observation, as everywhere else (the compiled workspace is where the facts are read).
+    const all = diagnostics.map((x) => (RULES[x.code]?.category === 'taut' || x.code === 'load-failed' ? x : { ...x, observation: true }));
+    diagnostics.length = 0;
+    append(diagnostics, all);
   }
   // saut.json suppressions: marked, not dropped; a stale one is reported
   const suppressions = await loadSuppressions(taut ? taut.packRoot : path.resolve(targets[0] ?? '.'));
@@ -197,7 +204,7 @@ export async function runLint(targets: string[], opts: Opts): Promise<{ diagnost
   const rootsAbs = roots.map((r) => path.resolve(r));
   const liveOf = (p: string) => { const r = rootsAbs.find((x) => p === x || p.startsWith(x + path.sep)); return isLivePath((r ? path.relative(r, p) : p).split(path.sep).join('/')); };
   const explained = explain(marked).map((x) => (liveOf(x.path) ? x : { ...x, live: false }));
-  return { diagnostics: sortDiags(explained), artifacts, surfaces: ws.surfaces, harnesses, taut, note, ignored: ignoredNow, scanNote, scanners, loading: gated.gate, loadingNote: gated.note };
+  return { diagnostics: sortDiags(explained), artifacts, surfaces: ws.surfaces, harnesses, taut, note, ignored: ignoredNow, scanNote, scanners, loading: gated.gate, loadingNote: gated.note ?? (taut ? 'a TAUT pack is a source, not what a harness loads: the wiring checks count, the older rules are observations (--observations); lint the compiled workspace for what the harness loads' : null) };
 }
 
 export async function cmdLint(opts: Opts): Promise<number> {
