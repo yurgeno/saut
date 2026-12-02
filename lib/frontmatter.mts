@@ -3,7 +3,7 @@
 // Understood: nested maps by 2+-space indent, block lists (`- scalar` / `- key: v` maps),
 // inline lists `[a, b, "c, d"]` with quoted items, inline maps `{}` / `{k: v, k2: v2}`,
 // single/double-quoted scalars, booleans, null, numbers, folded/literal blocks (`>`, `>-`,
-// `|`, `|-`), `#` comments. NOT understood (diagnosed, never silently misread): anchors,
+// `|`, `|-`), `#` comments (whole lines and trailing ` # …`, as YAML cuts them). NOT understood (diagnosed, never silently misread): anchors,
 // aliases, tags, multi-document streams, flow-style nesting beyond one level.
 //
 // Duplicate keys are recorded (last value wins) — in a TAUT pack a duplicated
@@ -63,6 +63,23 @@ function inlineValue(v: string, diag: (m: string) => void): unknown {
 }
 
 const KEY = /^([A-Za-z0-9_.\-/]+|"[^"]+"|'[^']+'):(?:\s+(.*)|$)/;
+
+// Cut a trailing `# comment` from one line of a value, the way YAML does: a `#` that starts the
+// value or follows whitespace begins a comment. Quote characters count only in a quoted or flow
+// value (in plain text `it's` is an apostrophe). Returns the kept text and whether it was cut.
+function uncomment(v: string): [string, boolean] {
+  const t = v.trimStart();
+  const quoted = /^["'[{]/.test(t);
+  let q: string | null = null;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (q) { if (ch === q) q = null; continue; }
+    if (quoted && (ch === '"' || ch === "'")) { q = ch; continue; }
+    // a plain value with `: ` before the `#` is not YAML: Claude Code reads such a line whole (CAND2), and so does SAUT
+    if (ch === '#' && (i === 0 || /\s/.test(t[i - 1]))) return !quoted && /:\s/.test(t.slice(0, i)) ? [v, false] : [t.slice(0, i).trimEnd(), true];
+  }
+  return [v, false];
+}
 
 export function parseFrontmatter(text: string, file: string): Frontmatter {
   const diagnostics: Diagnostic[] = [];
@@ -129,9 +146,15 @@ export function parseFrontmatter(text: string, file: string): Frontmatter {
   // A scalar that continues on more-indented lines (a plain or quoted multi-line value, YAML folds
   // the line breaks into spaces): the joined text and the next index.
   function continued(i: number, indent: number, first: string): [unknown, number] {
-    const parts = first.trim() ? [first.trim()] : [];
+    const [head, cutHead] = uncomment(first);
+    const parts = head.trim() ? [head.trim()] : [];
     let j = i + 1;
-    while (j < lines.length && lines[j].indent > indent) { parts.push(lines[j].text.trim()); j++; }
+    let cut = cutHead;
+    while (j < lines.length && lines[j].indent > indent) {
+      // after a comment YAML reads no more of the value: the rest is skipped, not joined
+      if (!cut) { const [t, c] = uncomment(lines[j].text); if (t.trim()) parts.push(t.trim()); cut = c; }
+      j++;
+    }
     const t = parts.join(' ');
     return [/^(["']).*\1$/s.test(t) ? scalar(t) : /^["'[{]/.test(t) ? inlineValue(t, (msg) => diagAt(lines[i].n, msg)) : scalar(t), j];
   }
@@ -149,7 +172,10 @@ export function parseFrontmatter(text: string, file: string): Frontmatter {
         continue;
       }
       const key = m[1].replace(/^["']|["']$/g, '');
-      const rest = m[2] ?? '';
+      const raw = m[2] ?? '';
+      // a single-line value loses its comment here; a value continued below is cut in `continued`
+      const bare = uncomment(raw)[0];
+      const rest = lines[i + 1] && lines[i + 1].indent > indent && bare.trim() !== '' && !/^[>|][+-]?$/.test(bare.trim()) ? raw : bare;
       if (Object.hasOwn(o, key)) duplicates.push(key);
       if (top && !(key in topLines)) topLines[key] = L.n;
       const record = (v: unknown) => { if (top) (all[key] ??= []).push(v); };
@@ -189,7 +215,7 @@ export function parseFrontmatter(text: string, file: string): Frontmatter {
         const [map, j] = parseMap(i, indent + 2, false);
         arr.push(map);
         i = j;
-      } else { arr.push(inlineValue(item, (msg) => diagAt(L.n, msg))); i++; }
+      } else { arr.push(inlineValue(uncomment(item)[0], (msg) => diagAt(L.n, msg))); i++; }
     }
     return [arr, i];
   }

@@ -106,20 +106,21 @@ export const FACTS: FactRule[] = [
     run: (m) => [...m.skills!.map((s) => ({ s, agent: false })), ...m.agents!.map((s) => ({ s, agent: true }))]
       .filter(({ s }) => s.frontmatter.notYaml.length)
       .flatMap(({ s, agent }) => lostDescription(s, agent).map(({ h, loads, what }) => ({ file: s.file, line: s.frontmatter.notYaml[0].line, loads, harnesses: [h], message: `${s.frontmatter.notYaml[0].message}; ${what}. Indent the lines under the key and quote the value, or use a \`>\` block` }))) },
-  { id: 'description-comment-cut', claim: 'An unquoted `description` contains ` #` or starts with `#`, which YAML reads as the start of a comment, so the harness reads only the text before it; with nothing left the description is missing (a project subagent does not load in Claude Code, a Codex skill does not load).', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents'], severity: 'medium', status: 'candidate', source: `${A0} §4a (probes 2026-12-02, Claude Code 2.1.332, Codex 0.172.0)`,
+  { id: 'description-comment-cut', claim: 'An unquoted `description` contains ` #` or starts with `#`, which YAML reads as the start of a comment, so the harness reads only the text before it (Claude Code reads the whole line when a `: ` comes before the `#`); with nothing left the description is missing (a project subagent does not load in Claude Code, a Codex skill does not load).', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents'], severity: 'medium', status: 'candidate', source: `${A0} §4a (probes 2026-12-02, Claude Code 2.1.332, Codex 0.172.0); CAND2 measurement`,
     run: (m) => [...m.skills!.map((s) => ({ s, agent: false })), ...m.agents!.map((s) => ({ s, agent: true }))]
       .filter(({ s }) => s.frontmatter.commentCut)
       .flatMap(({ s, agent }) => {
         const c = s.frontmatter.commentCut!, lost = lostDescription(s, agent);
         if (!c.kept) return lost.map(({ h, loads, what }) => ({ file: s.file, line: c.line, loads, harnesses: [h], message: `the description starts with "#", so YAML reads it as a comment and the description is empty; ${what}. Quote the value or use a \`>\` block` }));
         const kept = c.kept.length > 60 ? `${c.kept.slice(0, 57)}...` : c.kept;
-        return lost.length ? [{ file: s.file, line: c.line, loads: lost.flatMap((x) => x.loads), harnesses: lost.map((x) => x.h), severity: 'low' as const, message: `the description is cut at " #": the harness reads only "${kept}". Quote the value or use a \`>\` block` }] : [];
+        const cut = c.ccWhole ? lost.filter((x) => x.h !== CC) : lost;   // Claude Code reads such a line whole
+        return cut.length ? [{ file: s.file, line: c.line, loads: cut.flatMap((x) => x.loads), harnesses: cut.map((x) => x.h), severity: 'low' as const, message: `the description is cut at " #": the harness reads only "${kept}". Quote the value or use a \`>\` block` }] : [];
       }) },
   { id: 'duplicate-key', kind: 'note', claim: 'A frontmatter key the harness reads appears twice; YAML keeps one of the values.', evidence: 'E1', harnesses: [CC, CX], inputs: ['skills', 'agents', 'commands'], severity: 'low', status: 'candidate', source: 'YAML 1.2',
     run: (m) => [...m.skills!, ...m.agents!, ...m.commands!].flatMap((s) => s.frontmatter.duplicates.filter((d) => HARNESS_KEYS.has(d.key)).map((d) => ({ file: s.file, line: d.line, loads: s.loads, message: `key "${d.key}" appears more than once` }))) },
   // skills: what a harness does without a description is not in the loader tables yet (a probe is open)
   { id: 'missing-description', claim: 'Claude Code requires `description` in a subagent file.', evidence: 'E1', harnesses: [CC], inputs: ['agents'], severity: 'medium', status: 'candidate', source: `${A0} §2.3`,
-    run: (m) => m.agents!.filter((a) => a.frontmatter.present && !a.description).map((a) => ({ file: a.file, line: 1, loads: a.loads, message: 'subagent frontmatter has no `description`' })) },
+    run: (m) => m.agents!.filter((a) => a.frontmatter.present && !a.description && !a.frontmatter.commentCut).map((a) => ({ file: a.file, line: 1, loads: a.loads, message: 'subagent frontmatter has no `description`' })) },
   { id: 'missing-name', claim: 'Claude Code requires `name` in a project subagent file (`.claude/agents`); a plugin\'s subagent takes its file name.', evidence: 'E1', harnesses: [CC], inputs: ['agents'], severity: 'medium', status: 'candidate', source: `${A0} §2.3`,
     run: (m) => m.agents!.filter((a) => a.frontmatter.present && !a.name && PROJECT_AGENT.test(a.file)).map((a) => ({ file: a.file, line: 1, loads: a.loads, message: 'subagent frontmatter has no `name`' })) },
   { id: 'unreachable', kind: 'note', claim: '`user-invocable: false` with `disable-model-invocation: true` leaves nobody who can start the skill.', evidence: 'E1', harnesses: [CC], inputs: ['skills'], severity: 'medium', status: 'candidate', source: `${A0} §2.3`,

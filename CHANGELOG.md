@@ -5,6 +5,25 @@ versions are [semantic](https://semver.org/) and each release is tagged.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-02
+
+### Fixed
+
+- The frontmatter parser cuts a trailing comment the way YAML does: in an unquoted value, a `#`
+  that starts the value or follows a space begins a comment, and in a value that continues on more
+  lines nothing after it is read. Before, SAUT kept the whole line, so the description it costed and
+  checked was longer than the one Claude Code and Codex read. Quoted values, `>` and `|` blocks, and
+  `#` inside a word (`C#`, a URL fragment) are unchanged. A subagent whose description starts with
+  `#` is reported once, by `description-comment-cut`, not also by `missing-description`. A line
+  with `: ` before the `#` is not YAML, and Claude Code reads it whole, comment included; SAUT now
+  reads it the same way.
+- `description-comment-cut` no longer reports a cut for Claude Code when a `: ` comes before the
+  `#`: Claude Code shows such a description whole (checked by a run). Codex still cuts it, and the
+  fact stays for Codex. A measurement on 149 repositories found 3 facts; 2 were this case.
+- A catalog SAUT finds on its own (`opencode.json`, `.mcp.json`) and cannot parse, such as an
+  `opencode.json` with a trailing comma, no longer stops the scan with exit 2; it is skipped. A
+  catalog named with `--catalog` still fails.
+
 ## [0.12.0] - 2026-12-02
 
 ### Added
@@ -214,7 +233,8 @@ findings went from 491 to 394. Every difference is one of the classes above; sub
 `no-allowlist` findings are unchanged apart from three descriptive phrases no longer read as
 requests.
 
-[Unreleased]: https://github.com/yurgeno/saut/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/yurgeno/saut/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/yurgeno/saut/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/yurgeno/saut/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/yurgeno/saut/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/yurgeno/saut/releases/tag/v0.11.0

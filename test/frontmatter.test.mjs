@@ -107,3 +107,20 @@ test('emitter round-trips through the parser', () => {
   // and the emitted block is single-line-per-key, 2-space nested (the TAUT engine's subset)
   assert.ok(!/\n {3,}[a-z]/.test(text.split('---')[1].replace(/\n {4}/g, '\n  ')));
 });
+
+test('a trailing "# comment" is cut the way YAML cuts it, and nothing else', () => {
+  const read = (v) => parseFrontmatter(`---\nname: a\n${v}\n---\nbody\n`, 'x').data;
+  assert.equal(read('description: for issue #12 and more').description, 'for issue');
+  assert.equal(read('description: #12 first').description, '');
+  assert.equal(read('description: wrapped\n  for issue #7 more\n  not read').description, 'wrapped for issue');
+  assert.equal(read('description: # comment\n  on the next line').description, 'on the next line');
+  assert.equal(read('description: C# and F# code').description, 'C# and F# code');
+  assert.equal(read('description: see https://x.io/a#frag ok').description, 'see https://x.io/a#frag ok');
+  assert.equal(read('description: "issue #12" # trailing').description, 'issue #12');
+  assert.equal(read("description: it's fine #note").description, "it's fine");
+  // a ": " before the "#" makes the line not YAML: Claude Code reads it whole, and so does SAUT
+  assert.equal(read('description: use when asked: review PR #12 more').description, 'use when asked: review PR #12 more');
+  assert.equal(read('description: > # header\n  text with #hash').description, 'text with #hash\n');
+  assert.deepEqual(read('tools: [Read, "Bash(#x)"] # c').tools, ['Read', 'Bash(#x)']);
+  assert.deepEqual(read('tools:\n  - Read # first\n  - Grep').tools, ['Read', 'Grep']);
+});

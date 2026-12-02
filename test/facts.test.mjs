@@ -326,6 +326,9 @@ test('description-comment-cut: " #" and a leading "#" cut the description, as ru
     '.claude/agents/h2.md': fm('h2', '#12 reviews code'),
     '.claude/skills/s1/SKILL.md': fm('s1', 'Formats tables\n  for issue #7 and more'),
     '.agents/skills/k1/SKILL.md': fm('k1', '#first a hash'),
+    // ": " before the "#": not YAML, Claude Code reads the line whole (CAND2 D02), Codex still cuts it
+    '.claude/agents/ok-colon-first.md': fm('cf', 'Use when asked: review PR #12 and more'),
+    '.agents/skills/k2/SKILL.md': fm('k2', 'Use when asked: review PR #12 and more'),
     '.claude/agents/ok-csharp.md': fm('c', 'Reviews C# and F# code'),
     '.claude/agents/ok-quoted.md': fm('q', '"Reviews code for issue #12"'),
     '.claude/agents/ok-block.md': fm('b', '>\n  Reviews code for issue #12'),
@@ -333,7 +336,8 @@ test('description-comment-cut: " #" and a leading "#" cut the description, as ru
   });
   const f = facts((await runLint([dir], {})).diagnostics).filter((d) => d.code === 'description-comment-cut');
   const by = Object.fromEntries(f.map((d) => [`${d.path.split('/').slice(-2).join('/')}@${d.harness}`, d]));
-  assert.deepEqual(Object.keys(by).sort(), ['agents/h1.md@claude-code', 'agents/h2.md@claude-code', 'k1/SKILL.md@codex', 's1/SKILL.md@claude-code']);
+  assert.deepEqual(Object.keys(by).sort(), ['agents/h1.md@claude-code', 'agents/h2.md@claude-code', 'k1/SKILL.md@codex', 'k2/SKILL.md@codex', 's1/SKILL.md@claude-code']);
+  assert.match(by['k2/SKILL.md@codex'].message, /reads only "Use when asked: review PR"/);
   assert.equal(by['agents/h1.md@claude-code'].severity, 'low');
   assert.match(by['agents/h1.md@claude-code'].message, /reads only "Reviews code for issue"/);
   assert.equal(by['s1/SKILL.md@claude-code'].line, 4);

@@ -134,9 +134,13 @@ export async function buildRegistry(opts: { catalog?: string | null; live?: bool
   const legacy: Record<string, string[]> = {};
   for (const h of hs.values()) { builtin[h.id] = h.builtinTools; legacy[h.id] = h.legacyTools; }
   const servers: ToolCatalogServer[] = [];
-  const catalog = opts.catalog === undefined ? await findCatalog(opts.start ?? process.cwd()) : opts.catalog;
-  if (catalog) {
-    const { servers: listed, raw } = await readCatalog(catalog);
+  const found = opts.catalog === undefined;
+  const catalog = found ? await findCatalog(opts.start ?? process.cwd()) : opts.catalog;
+  // a catalog SAUT found on its own and cannot read (an opencode.json with a trailing comma) is skipped:
+  // it only sharpens MCP tool names and must not stop the scan; one named with --catalog still fails
+  const read = catalog ? await readCatalog(catalog).catch((e) => { if (found) return null; throw e; }) : null;
+  if (catalog && read) {
+    const { servers: listed, raw } = read;
     for (const s of listed) {
       if (opts.live) {
         const id = Object.keys(raw).find((k) => (raw[k].serverKey ?? k) === s.serverKey)!;

@@ -24,7 +24,8 @@ interface XBase { file: string; abs: string; loads: XLoad[] }
 export interface XTool { raw: string; base: string; mcp: boolean }
 export interface XFrontmatter { present: boolean; errors: { message: string; line: number | null }[]; duplicates: { key: string; line: number | null }[]; notYaml: { message: string; line: number }[];
   /** an unquoted `description` that YAML cuts at a comment: what is left of it (empty when it starts with `#`) */
-  commentCut: { line: number; kept: string } | null }
+  /** `ccWhole`: a `: ` comes before the `#`, so the line is not YAML and Claude Code reads it whole, comment included */
+  commentCut: { line: number; kept: string; ccWhole: boolean } | null }
 export interface XShell { cmd: string; line: number }
 export interface XSkill extends XBase {
   name: string | null; description: string | null; descriptionLine: number | null; descriptionChars: number;
@@ -138,8 +139,9 @@ function notYamlOf(text: string): { message: string; line: number }[] {
 
 // An unquoted `description` is cut where YAML starts a comment: at ` #`, or entirely when the value
 // starts with `#` (checked with Claude Code 2.1.332 and Codex 0.172.0: both read only the text before
-// it; with nothing left, the description is missing). SAUT's own parser keeps the whole line.
-function commentCutOf(text: string): { line: number; kept: string } | null {
+// it; with nothing left, the description is missing). One exception (CAND2, 2026-12-02): when a `: ` comes
+// before the `#`, the line is not YAML and Claude Code reads it whole as text; Codex still cuts it.
+function commentCutOf(text: string): { line: number; kept: string; ccWhole: boolean } | null {
   const raw = text.split(/\r?\n/);
   if (raw[0] !== '---') return null;
   for (let i = 1; i < raw.length && raw[i] !== '---' && raw[i] !== '...'; i++) {
@@ -147,12 +149,12 @@ function commentCutOf(text: string): { line: number; kept: string } | null {
     if (!m) continue;
     const v = (m[1] ?? '').trim();
     if (!v || /^["'>|[{&*!]/.test(v)) return null;
-    if (v.startsWith('#')) return { line: i + 1, kept: '' };
+    if (v.startsWith('#')) return { line: i + 1, kept: '', ccWhole: false };
     const parts = [v];
     for (let j = i; j < raw.length && raw[j] !== '---' && raw[j] !== '...'; j++) {
       if (j > i) { if (!/^\s+\S/.test(raw[j]) || /^\s*#/.test(raw[j])) break; parts.push(raw[j].trim()); }
       const at = parts[parts.length - 1].search(/\s#/);
-      if (at >= 0) { parts[parts.length - 1] = parts[parts.length - 1].slice(0, at); return { line: j + 1, kept: parts.join(' ').trim() }; }
+      if (at >= 0) { parts[parts.length - 1] = parts[parts.length - 1].slice(0, at); const kept = parts.join(' ').trim(); return { line: j + 1, kept, ccWhole: /:\s/.test(kept) }; }
     }
     return null;
   }

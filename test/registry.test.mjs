@@ -93,3 +93,14 @@ test('catalog search stays with the target: no sibling folders, not past the git
     assert.equal(await findCatalog(path.join(root, 'proj')), path.join(root, '.mcp.json'), 'without git it walks up, but stops below the temp folder');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('a catalog found on its own that does not parse is skipped; one named explicitly still fails', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'saut-catalog-bad-'));
+  try {
+    // an opencode.json with a trailing comma (seen in the wild, CAND2 T105) stopped the whole scan
+    await fs.writeFile(path.join(root, 'opencode.json'), '{\n  "default_agent": "core",\n}\n');
+    const reg = await buildRegistry({ start: root });
+    assert.deepEqual(reg.servers, []);
+    await assert.rejects(buildRegistry({ catalog: path.join(root, 'opencode.json') }), /opencode\.json/);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
